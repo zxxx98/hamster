@@ -3,13 +3,24 @@ import {
   ArrowUpRight,
   ArrowRight,
   MapPin,
-  CalendarDays,
+  Sunrise,
+  Sun,
+  Moon,
   Hourglass,
   ShoppingBasket,
 } from "lucide-react-native";
 import { C, T, Btn, H, box, row, between, Empty } from "./ui";
-import { HouseArt, ActionArt, ItemArt } from "./Art";
-import { Item, daysLeft, expText, dueSoon, needsStock } from "./model";
+import { HouseArt, ActionArt, ItemVisual } from "./Art";
+import {
+  Item,
+  DayPeriod,
+  dayPeriod,
+  periodLabel,
+  daysLeft,
+  expText,
+  dueSoon,
+  needsStock,
+} from "./model";
 export type Action = "scan" | "ai" | "edit";
 const entries: { id: Action; label: string; color: string }[] = [
   { id: "scan", label: "扫码添加", color: C.blue },
@@ -49,14 +60,6 @@ export function QuickActions({ onAction }: { onAction: (a: Action) => void }) {
     </View>
   );
 }
-const artColors: Record<string, string> = {
-  milk: "#e0eced",
-  tissue: "#e6eddb",
-  oil: "#f3ebcf",
-  med: "#eee1d2",
-  soap: "#f6e7dc",
-  box: "#eae4d6",
-};
 export function ItemList({
   items,
   days,
@@ -88,31 +91,29 @@ export function ItemList({
               },
             ]}
           >
-            <View
-              style={{
-                width: 48,
-                height: 48,
-                backgroundColor: artColors[it.kind] || artColors.box,
-                borderRadius: 10,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <ItemArt kind={it.kind} size={47} />
+            <View style={{ flexShrink: 0 }}>
+              <ItemVisual item={it} size={48} radius={10} />
             </View>
-            <View style={{ flex: 1, gap: 5 }}>
+            <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
               <T w="700" size={15} lines={1}>
                 {it.name}
               </T>
-              <View style={[row, { gap: 3 }]}>
-                <MapPin size={12} color={C.muted} />
-                <T color={C.muted} size={11} lines={1}>
+              <View style={[row, { gap: 3, minWidth: 0 }]}>
+                <View style={{ flexShrink: 0 }}>
+                  <MapPin size={12} color={C.muted} />
+                </View>
+                <T
+                  color={C.muted}
+                  size={11}
+                  lines={1}
+                  style={{ flex: 1, minWidth: 0 }}
+                >
                   {it.room}
                   {it.place ? " / " + it.place : ""}
                 </T>
               </View>
             </View>
-            <View style={{ alignItems: "flex-end", gap: 5 }}>
+            <View style={{ alignItems: "flex-end", flexShrink: 0, gap: 5 }}>
               <T size={13} w="700">
                 {it.quantity}{" "}
                 <T size={12} color={C.muted}>
@@ -195,11 +196,37 @@ function AlertCard({
     </Btn>
   );
 }
+const heroTheme: Record<
+  DayPeriod,
+  { bg: string; pillBg: string; pillBorder: string; sub: string; div: string }
+> = {
+  morning: {
+    bg: "#ffe8a3",
+    pillBg: "#fff6d4",
+    pillBorder: "#c4a758",
+    sub: "#665c3b",
+    div: "#c2a965",
+  },
+  noon: {
+    bg: "#ffdf78",
+    pillBg: "#fff0bb",
+    pillBorder: "#b7a059",
+    sub: "#625a3c",
+    div: "#b9a263",
+  },
+  evening: {
+    bg: "#d7dfec",
+    pillBg: "#edf2fa",
+    pillBorder: "#96a6bd",
+    sub: "#4a5568",
+    div: "#98a7bd",
+  },
+};
 export default function Home({
   items,
   days,
   width,
-  onAction,
+  period = dayPeriod(),
   onAlert,
   onItem,
   allItems,
@@ -208,7 +235,7 @@ export default function Home({
   items: Item[];
   days: number;
   width: number;
-  onAction: (a: Action) => void;
+  period?: DayPeriod;
   onAlert: (t: "all" | "expiry" | "stock") => void;
   onItem: (i: Item) => void;
   allItems: () => void;
@@ -216,15 +243,23 @@ export default function Home({
 }) {
   const now = new Date(),
     narrow = width < 365,
-    artW = width < 410 ? 175 : 209;
+    compact = width < 345,
+    artW = width < 345 ? 112 : width < 385 ? 138 : width < 430 ? 160 : 200;
+  const theme = heroTheme[period],
+    PeriodIcon = period === "morning" ? Sunrise : period === "noon" ? Sun : Moon;
+  const totalQty = items.reduce((a, i) => a + i.quantity, 0);
   const roomCount = new Set(items.map((i) => i.room)).size;
+  const bigNum = String(totalQty).length >= 5;
+  const numSize = compact ? (bigNum ? 19 : 22) : bigNum ? 21 : 27;
+  const titleSize = compact ? 25 : narrow ? 29 : 34;
+  const safeRight = Math.max(0, artW - 16);
   return (
     <View style={{ gap: 21 }}>
       <View
         style={{
           ...box,
           borderRadius: 17,
-          backgroundColor: "#ffdf78",
+          backgroundColor: theme.bg,
           minHeight: 172,
           padding: 17,
           overflow: "hidden",
@@ -235,65 +270,83 @@ export default function Home({
           pointerEvents="none"
           style={{ position: "absolute", right: -2, bottom: 1 }}
         >
-          <HouseArt width={artW} height={artW * 0.76} />
+          <HouseArt width={artW} height={artW * 0.76} period={period} />
         </View>
-        <View
-          style={{
-            alignSelf: "flex-start",
-            ...row,
-            gap: 5,
-            backgroundColor: "#fff0bb",
-            borderColor: "#b7a059",
-            borderWidth: 1,
-            borderRadius: 20,
-            paddingHorizontal: 8,
-            paddingVertical: 3,
-          }}
-        >
-          <CalendarDays size={11} color={C.ink} />
-          <T size={10} w="600">
-            {now.getMonth() + 1}月{now.getDate()}日 · 星期
-            {"日一二三四五六"[now.getDay()]}
+        <View style={{ zIndex: 1, paddingRight: safeRight }}>
+          <View
+            style={{
+              alignSelf: "flex-start",
+              ...row,
+              gap: 5,
+              backgroundColor: theme.pillBg,
+              borderColor: theme.pillBorder,
+              borderWidth: 1,
+              borderRadius: 20,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+            }}
+          >
+            <PeriodIcon size={11} color={C.ink} />
+            <T size={10} w="600">
+              {now.getMonth() + 1}月{now.getDate()}日 · 星期
+              {"日一二三四五六"[now.getDay()]} · {periodLabel[period]}
+            </T>
+          </View>
+          <T
+            size={titleSize}
+            w="900"
+            style={{ letterSpacing: -1.2, marginTop: 7 }}
+          >
+            我家一览
           </T>
-        </View>
-        <T
-          size={narrow ? 29 : 34}
-          w="900"
-          style={{ letterSpacing: -1.2, marginTop: 7 }}
-        >
-          我家一览
-        </T>
-        <View style={[row, { gap: narrow ? 12 : 17, marginTop: 10 }]}>
-          <Btn onPress={allItems}>
-            <T size={27} w="800" style={{ lineHeight: 31, letterSpacing: -1 }}>
-              {items.reduce((a, i) => a + i.quantity, 0)}
-              <T size={12} w="700">
-                {" "}
-                件
+          <View
+            style={[
+              row,
+              {
+                gap: compact ? 10 : narrow ? 12 : 17,
+                rowGap: 8,
+                flexWrap: "wrap",
+                marginTop: 10,
+              },
+            ]}
+          >
+            <Btn onPress={allItems}>
+              <View style={[row, { alignItems: "baseline", gap: 3 }]}>
+                <T
+                  size={numSize}
+                  w="800"
+                  style={{ lineHeight: numSize + 4, letterSpacing: -0.8 }}
+                >
+                  {totalQty}
+                </T>
+                <T size={12} w="700">
+                  件
+                </T>
+              </View>
+              <T size={11} color={theme.sub}>
+                在册物品
               </T>
-            </T>
-            <T size={11} color="#625a3c">
-              在册物品
-            </T>
-          </Btn>
-          <View style={{ height: 27, width: 1, backgroundColor: "#b9a263" }} />
-          <Btn onPress={allRooms}>
-            <T size={27} w="800" style={{ lineHeight: 31 }}>
-              {roomCount}
-              <T size={12} w="700">
-                {" "}
-                个
+            </Btn>
+            <View style={{ height: 27, width: 1, backgroundColor: theme.div }} />
+            <Btn onPress={allRooms}>
+              <View style={[row, { alignItems: "baseline", gap: 3 }]}>
+                <T
+                  size={numSize}
+                  w="800"
+                  style={{ lineHeight: numSize + 4, letterSpacing: -0.8 }}
+                >
+                  {roomCount}
+                </T>
+                <T size={12} w="700">
+                  个
+                </T>
+              </View>
+              <T size={11} color={theme.sub}>
+                收纳空间
               </T>
-            </T>
-            <T size={11} color="#625a3c">
-              收纳空间
-            </T>
-          </Btn>
+            </Btn>
+          </View>
         </View>
-      </View>
-      <View>
-        <H title="快捷录入" />
-        <QuickActions onAction={onAction} />
       </View>
       <View>
         <H title="待办提醒" link="全部提醒" onPress={() => onAlert("all")} />

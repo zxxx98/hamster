@@ -37,6 +37,6 @@ export default defineConfig({
       ".json",
     ],
   },
-  define: { __DEV__: JSON.stringify(false) },
+  define: { __DEV__: JSON.stringify(false), global: "globalThis" },
   server: { host: "0.0.0.0" },
 });

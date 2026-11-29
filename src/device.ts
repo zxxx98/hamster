@@ -82,7 +82,7 @@ export async function schedule(items: Item[], days: number, on: boolean) {
     JSON.stringify(seen.filter((id) => desired.has(id))),
   );
 }
-export async function pickPhoto(camera: boolean) {
+async function capturePhoto(camera: boolean, quality: number) {
   const p = camera
     ? await Picker.requestCameraPermissionsAsync()
     : await Picker.requestMediaLibraryPermissionsAsync();
@@ -90,7 +90,7 @@ export async function pickPhoto(camera: boolean) {
   const opts = {
     mediaTypes: ["images"] as Picker.MediaType[],
     base64: true,
-    quality: 0.65,
+    quality,
   };
   const r = camera
     ? await Picker.launchCameraAsync(opts)
@@ -99,4 +99,11 @@ export async function pickPhoto(camera: boolean) {
   const a = r.assets[0];
   if (!a.base64) throw Error("照片读取失败");
   return { base64: a.base64, mime: "image/jpeg" };
+}
+export function pickPhoto(camera: boolean) {
+  return capturePhoto(camera, 0.65);
+}
+export async function pickItemImage(camera: boolean) {
+  const p = await capturePhoto(camera, 0.4);
+  return p ? "data:" + p.mime + ";base64," + p.base64 : null;
 }

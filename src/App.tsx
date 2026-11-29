@@ -11,6 +11,10 @@ import {
   Image,
   ActivityIndicator,
   KeyboardAvoidingView,
+  TextStyle,
+  Animated,
+  Easing,
+  PanResponder,
 } from "react-native";
 import {
   House,
@@ -32,7 +36,6 @@ import {
   ImagePlus,
   LayoutGrid,
   Check,
-  CloudCheck,
 } from "lucide-react-native";
 import { BrandMark } from "./Art";
 import {
@@ -58,15 +61,21 @@ import {
   dueSoon,
   needsStock,
   localDate,
-  rooms,
+  dayPeriod,
   Settings,
   defaults,
+  normalizeSpacePlaces,
+  hasSyncConfig,
+  sanitizeSyncSettings,
+  barcodeProviderLabel,
+  hasDomesticBarcodeConfig,
+  sanitizeBarcodeSettings,
   validateList,
   merge,
   validDate,
 } from "./model";
 import { Detail, Editor } from "./Editor";
-import { SettingsPage, ConfigForm } from "./Settings";
+import { SettingsPage, ConfigForm, SpaceConfig, BarcodeConfig } from "./Settings";
 import {
   readData,
   writeData,
@@ -75,6 +84,7 @@ import {
   schedule,
 } from "./device";
 import { syncItems, identify } from "./sync";
+import { lookupBarcode } from "./barcode";
 import Scanner from "./Scanner";
 type Tab = "home" | "items" | "spaces" | "settings" | "alerts";
 type Modal =
@@ -86,6 +96,8 @@ type Modal =
   | "sync"
   | "configAI"
   | "days"
+  | "spaces"
+  | "barcode"
   | null;
 const titleMap = {
   home: "总览",
@@ -103,11 +115,48 @@ const labels = {
   sync: "远端同步",
   configAI: "AI 识别服务",
   days: "到期提醒时间",
+  spaces: "空间与位置",
+  barcode: "商品条码库",
 };
 const roomIcons = [Milk, Bath, Sofa, BedDouble, Archive, DoorOpen];
+const mainTabs: Tab[] = ["home", "items", "spaces", "settings"];
+function swipeTarget(cur: Tab, dx: number): Tab | null {
+  if (cur === "alerts") return dx > 0 ? "home" : null;
+  const idx = mainTabs.indexOf(cur);
+  if (idx === -1) return null;
+  if (dx < 0) return idx < mainTabs.length - 1 ? mainTabs[idx + 1] : null;
+  if (dx > 0) return idx > 0 ? mainTabs[idx - 1] : null;
+  return null;
+}
+function itemsChanged(a: Item[], b: Item[]): boolean {
+  if (a.length !== b.length) return true;
+  const map = new Map(a.map((x) => [x.id, x]));
+  for (const y of b) {
+    const x = map.get(y.id);
+    if (
+      !x ||
+      x.updated !== y.updated ||
+      Boolean(x.deleted) !== Boolean(y.deleted) ||
+      x.quantity !== y.quantity ||
+      x.name !== y.name ||
+      x.room !== y.room ||
+      x.place !== y.place ||
+      x.icon !== y.icon ||
+      x.image !== y.image ||
+      x.expiry !== y.expiry ||
+      x.min !== y.min ||
+      x.unit !== y.unit ||
+      x.barcode !== y.barcode
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 export default function App() {
   const { width, height } = useWindowDimensions(),
-    desktop = Platform.OS === "web" && width >= 640,
+    desktop = Platform.OS === "web" && width >= 640 && height >= 520,
+    framedMid = Platform.OS === "web" && !desktop && width > 496,
     frame = Math.min(width, 496);
   const [items, setItems] = useState<Item[]>([]),
     [s, setS] = useState<Settings>(defaults),
@@ -116,7 +165,7 @@ export default function App() {
     [retry, setRetry] = useState(0);
   const [tab, tabTo] = useState<Tab>("home"),
     [modal, setModal] = useState<Modal>(null),
-    [draft, setDraft] = useState<Item>(newItem),
+    [draft, setDraft] = useState<Item>(() => newItem()),
     [selected, select] = useState(""),
     [query, setQuery] = useState(""),
     [room, setRoom] = useState("全部"),
@@ -125,33 +174,125 @@ export default function App() {
     [notice, toast] = useState(""),
     [barcode, setBarcode] = useState(""),
     [scanError, scanErr] = useState(""),
+    [scanBusy, setScanBusy] = useState(false),
     [photo, setPhoto] = useState<{ base64: string; mime: string } | null>(null),
     [working, busy] = useState(false),
     [aiErr, aiError] = useState(""),
-    [returnAI, backAI] = useState(false);
+    [returnAI, backAI] = useState(false),
+    [returnScan, backScan] = useState(false),
+    [shownModal, setShownModal] = useState<Modal>(null),
+    [shownNotice, setShownNotice] = useState("");
   const scroller = useRef<ScrollView>(null),
     toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
+    autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     writes = useRef(Promise.resolve()),
     notifs = useRef(Promise.resolve()),
-    aiSession = useRef(0);
-  const [saved, setSaved] = useState(true);
-  const [, setToday] = useState(localDate);
+    aiSession = useRef(0),
+    scanSession = useRef(0),
+    scanBusyRef = useRef(false),
+    closeRef = useRef<() => void>(() => {}),
+    goRef = useRef<(t: Tab, dirHint?: number) => void>(() => {});
+  const pageX = useRef(new Animated.Value(0)).current,
+    pageOpacity = useRef(new Animated.Value(1)).current,
+    modalAnim = useRef(new Animated.Value(0)).current,
+    sheetDragY = useRef(new Animated.Value(0)).current,
+    toastAnim = useRef(new Animated.Value(0)).current;
+  const itemsRef = useRef(items),
+    settingsRef = useRef(s),
+    readyRef = useRef(ready),
+    tabRef = useRef(tab),
+    modalRef = useRef(modal),
+    noticeRef = useRef(notice),
+    frameRef = useRef(frame),
+    syncBusyRef = useRef(false),
+    pendingPushRef = useRef(false),
+    lastPullAtRef = useRef(0);
+  itemsRef.current = items;
+  settingsRef.current = s;
+  readyRef.current = ready;
+  tabRef.current = tab;
+  modalRef.current = modal;
+  noticeRef.current = notice;
+  frameRef.current = frame;
+  const [, setTimeTick] = useState(() => localDate() + ":" + dayPeriod());
+  async function runAutoSync(_mode: "pull" | "push") {
+    const curS = settingsRef.current;
+    if (!readyRef.current || !curS.autoSync || !hasSyncConfig(curS)) return;
+    if (syncBusyRef.current) {
+      if (_mode === "push") pendingPushRef.current = true;
+      return;
+    }
+    syncBusyRef.current = true;
+    lastPullAtRef.current = Date.now();
+    try {
+      const merged = await syncItems(itemsRef.current, curS);
+      if (itemsChanged(itemsRef.current, merged)) {
+        setItems(merged);
+      }
+      const syncedAt = new Date().toLocaleString("zh-CN");
+      setS((prev) =>
+        hasSyncConfig(prev) && prev.autoSync
+          ? { ...prev, lastSync: syncedAt }
+          : prev,
+      );
+    } catch {
+      // Quietly ignore transient network failures during background auto-sync.
+    } finally {
+      syncBusyRef.current = false;
+      if (pendingPushRef.current) {
+        pendingPushRef.current = false;
+        scheduleAutoPush();
+      }
+    }
+  }
+  function scheduleAutoPush() {
+    if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+    const curS = settingsRef.current;
+    if (!readyRef.current || !curS.autoSync || !hasSyncConfig(curS)) return;
+    autoSyncTimerRef.current = setTimeout(() => {
+      void runAutoSync("push");
+    }, 1200);
+  }
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     function refresh() {
       clearTimeout(timer);
-      setToday(localDate());
-      const midnight = new Date();
-      midnight.setHours(24, 0, 0, 0);
-      timer = setTimeout(refresh, +midnight - Date.now() + 100);
+      const now = new Date();
+      setTimeTick(localDate(now) + ":" + dayPeriod(now));
+      const nextHour = [5, 11, 18, 24].find((h) => now.getHours() < h) ?? 24;
+      const boundary = new Date(now);
+      boundary.setHours(nextHour, 0, 0, 0);
+      timer = setTimeout(refresh, Math.max(1000, +boundary - Date.now() + 200));
+    }
+    function onForeground() {
+      refresh();
+      if (
+        readyRef.current &&
+        settingsRef.current.autoSync &&
+        hasSyncConfig(settingsRef.current) &&
+        Date.now() - lastPullAtRef.current > 30000
+      ) {
+        void runAutoSync("pull");
+      }
     }
     refresh();
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") refresh();
+      if (state === "active") onForeground();
     });
+    const onVisible = () => {
+      if (document.visibilityState === "visible") onForeground();
+    };
+    if (Platform.OS === "web") {
+      document.addEventListener("visibilitychange", onVisible);
+    }
     return () => {
       sub.remove();
+      if (Platform.OS === "web") {
+        document.removeEventListener("visibilitychange", onVisible);
+      }
       clearTimeout(timer);
+      if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, []);
   function message(msg: string) {
@@ -176,7 +317,18 @@ export default function App() {
         if (!validateList(data)) throw Error("本机物品簿格式异常");
         if (live) {
           setItems(data);
-          if (settings) setS({ ...defaults, ...JSON.parse(settings) });
+          if (settings) {
+            const parsed = JSON.parse(settings);
+            setS(
+              sanitizeBarcodeSettings(
+                sanitizeSyncSettings({
+                  ...defaults,
+                  ...parsed,
+                  spacePlaces: normalizeSpacePlaces(parsed.spacePlaces),
+                }),
+              ),
+            );
+          }
           setReady(true);
         }
       } catch (e) {
@@ -190,18 +342,15 @@ export default function App() {
     };
   }, [retry]);
   useEffect(() => {
+    if (ready && settingsRef.current.autoSync && hasSyncConfig(settingsRef.current)) {
+      void runAutoSync("pull");
+    }
+  }, [ready]);
+  useEffect(() => {
     if (!ready) return;
-    let active = true;
-    setSaved(false);
     writes.current = writes.current
       .then(() => writeData("items", JSON.stringify(items)))
-      .then(() => {
-        if (active) setSaved(true);
-      })
       .catch(() => message("本机保存失败，请检查设备存储空间"));
-    return () => {
-      active = false;
-    };
   }, [items, ready]);
   useEffect(() => {
     if (!ready) return;
@@ -215,14 +364,95 @@ export default function App() {
       .then(() => schedule(items, s.days, s.notify))
       .catch(() => message("系统提醒登记失败，请检查通知权限"));
   }, [items, s.days, s.notify, ready]);
+  useEffect(() => {
+    if (modal) {
+      const wasClosed = !shownModal;
+      setShownModal(modal);
+      sheetDragY.setValue(0);
+      if (wasClosed) {
+        modalAnim.setValue(0);
+        Animated.timing(modalAnim, {
+          toValue: 1,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: Platform.OS !== "web",
+        }).start();
+      } else {
+        modalAnim.setValue(1);
+      }
+    } else if (shownModal) {
+      Animated.timing(modalAnim, {
+        toValue: 0,
+        duration: 180,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: Platform.OS !== "web",
+      }).start(({ finished }) => {
+        if (finished && !modalRef.current) {
+          setShownModal(null);
+          sheetDragY.setValue(0);
+        }
+      });
+    }
+  }, [modal]);
+  useEffect(() => {
+    if (notice) {
+      setShownNotice(notice);
+      toastAnim.setValue(0);
+      Animated.timing(toastAnim, {
+        toValue: 1,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: Platform.OS !== "web",
+      }).start();
+    } else if (shownNotice) {
+      Animated.timing(toastAnim, {
+        toValue: 0,
+        duration: 160,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: Platform.OS !== "web",
+      }).start(({ finished }) => {
+        if (finished && !noticeRef.current) setShownNotice("");
+      });
+    }
+  }, [notice]);
   function close() {
     aiSession.current++;
+    scanSession.current++;
+    scanBusyRef.current = false;
+    setScanBusy(false);
     setModal(null);
     busy(false);
     aiError("");
   }
-  function go(t: Tab) {
+  function go(t: Tab, dirHint?: number) {
     close();
+    const prev = tabRef.current;
+    if (prev !== t) {
+      let dir = dirHint ?? 0;
+      if (!dir) {
+        const i0 = mainTabs.indexOf(prev),
+          i1 = mainTabs.indexOf(t);
+        if (i0 !== -1 && i1 !== -1) dir = i1 > i0 ? 1 : -1;
+        else if (t === "alerts") dir = 1;
+        else dir = -1;
+      }
+      pageX.setValue(dir * 26);
+      pageOpacity.setValue(0.35);
+      Animated.parallel([
+        Animated.timing(pageX, {
+          toValue: 0,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: Platform.OS !== "web",
+        }),
+        Animated.timing(pageOpacity, {
+          toValue: 1,
+          duration: 200,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: Platform.OS !== "web",
+        }),
+      ]).start();
+    }
     tabTo(t);
     focus(false);
     scroller.current?.scrollTo({ y: 0, animated: false });
@@ -231,6 +461,90 @@ export default function App() {
       setQuery("");
     }
   }
+  closeRef.current = close;
+  goRef.current = go;
+  const resetSwipe = () => {
+    Animated.parallel([
+      Animated.spring(pageX, {
+        toValue: 0,
+        tension: 210,
+        friction: 24,
+        useNativeDriver: true,
+      }),
+      Animated.timing(pageOpacity, {
+        toValue: 1,
+        duration: 180,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+  const resetSheet = () => {
+    Animated.spring(sheetDragY, {
+      toValue: 0,
+      tension: 220,
+      friction: 22,
+      useNativeDriver: true,
+    }).start();
+  };
+  const nativeSwipe = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_e, g) =>
+        !modalRef.current &&
+        Math.abs(g.dx) > 12 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.35,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_e, g) => {
+        const target = swipeTarget(tabRef.current, g.dx);
+        pageX.setValue(
+          target
+            ? g.dx * 0.55
+            : Math.sign(g.dx) * Math.min(36, Math.abs(g.dx) * 0.22),
+        );
+        pageOpacity.setValue(
+          target
+            ? Math.max(0.72, 1 - Math.abs(g.dx) / (frameRef.current * 1.8))
+            : 1,
+        );
+      },
+      onPanResponderRelease: (_e, g) => {
+        const target = swipeTarget(tabRef.current, g.dx);
+        const thresh = Math.min(72, frameRef.current * 0.2);
+        const fastFlick =
+          g.dx * g.vx > 0 && Math.abs(g.dx) > 24 && Math.abs(g.vx) > 0.35;
+        if (target && (Math.abs(g.dx) >= thresh || fastFlick)) {
+          goRef.current(target, g.dx < 0 ? 1 : -1);
+        } else {
+          resetSwipe();
+        }
+      },
+      onPanResponderTerminate: () => {
+        resetSwipe();
+      },
+    }),
+  ).current;
+  const nativeSheetPan = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_e, g) =>
+        Boolean(modalRef.current) &&
+        g.dy > 6 &&
+        Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_e, g) => {
+        sheetDragY.setValue(Math.max(0, g.dy));
+      },
+      onPanResponderRelease: (_e, g) => {
+        if (g.dy > 68 || (g.dy > 28 && g.vy > 0.4)) {
+          closeRef.current();
+        } else {
+          resetSheet();
+        }
+      },
+      onPanResponderTerminate: () => {
+        resetSheet();
+      },
+    }),
+  ).current;
   useEffect(() => {
     const back = () => {
       if (modal) {
@@ -261,9 +575,18 @@ export default function App() {
       .filter((i) => dueSoon(i, s.days))
       .sort((a, b) => a.expiry.localeCompare(b.expiry)),
     low = liveItems.filter(needsStock);
-  const allRooms = [...new Set([...rooms, ...liveItems.map((i) => i.room)])];
+  const configuredRooms = Object.keys(s.spacePlaces);
+  const defaultRoom = configuredRooms[0] || "厨房";
+  const allRooms = [
+    ...new Set([...configuredRooms, ...liveItems.map((i) => i.room)]),
+  ];
+  const roomCounts = liveItems.reduce<Record<string, number>>((acc, item) => {
+    acc[item.room] = (acc[item.room] || 0) + 1;
+    return acc;
+  }, {});
   function save(item: Item) {
     setItems((prev) => [...prev.filter((i) => i.id !== item.id), item]);
+    scheduleAutoPush();
   }
   function detail(item: Item) {
     select(item.id);
@@ -271,11 +594,15 @@ export default function App() {
   }
   function action(type: Action) {
     if (type === "edit") {
-      setDraft(newItem());
+      setDraft(newItem(defaultRoom));
       setModal("edit");
     } else if (type === "scan") {
+      scanSession.current++;
+      scanBusyRef.current = false;
+      setScanBusy(false);
       setBarcode("");
       scanErr("");
+      backScan(false);
       setModal("scan");
     } else {
       setPhoto(null);
@@ -283,20 +610,62 @@ export default function App() {
       setModal("ai");
     }
   }
-  function onCode(raw: string) {
+  async function onCode(raw: string) {
     const code = raw.trim();
-    if (!/^[\w.\-/]{4,80}$/.test(code)) {
-      scanErr("请输入包装上的完整条码");
+    if (!code || code.length > 512) {
+      scanErr("请输入包装上的完整条码或二维码内容");
       return;
     }
-    const found = liveItems.find((x) => x.barcode === code);
+    if (scanBusyRef.current || modalRef.current !== "scan") return;
+    const found = itemsRef.current.find((x) => !x.deleted && x.barcode === code);
     if (found) {
       detail(found);
       message("已找到此商品，可直接增加库存");
-    } else {
-      setDraft({ ...newItem(), barcode: code });
+      return;
+    }
+    const isProductCode =
+      /^\d{8,14}$/.test(code) || /^[A-Za-z0-9\-]{6,32}$/.test(code);
+    if (!isProductCode) {
+      setDraft({ ...newItem(defaultRoom), barcode: code });
       setModal("edit");
-      message("首次收录此条码，请补充物品信息");
+      message("已识别二维码，请补充物品信息");
+      return;
+    }
+    const token = ++scanSession.current;
+    scanBusyRef.current = true;
+    setScanBusy(true);
+    setBarcode(code);
+    scanErr("");
+    try {
+      const { product, warning } = await lookupBarcode(
+        code,
+        settingsRef.current,
+      );
+      if (token !== scanSession.current) return;
+      if (product) {
+        setDraft({
+          ...newItem(defaultRoom),
+          barcode: code,
+          name: product.name,
+          unit: product.unit,
+          image: product.image || "",
+        });
+        setModal("edit");
+        message(`已从${product.source}匹配商品，请补充保质期`);
+      } else {
+        setDraft({ ...newItem(defaultRoom), barcode: code });
+        setModal("edit");
+        message(
+          warning
+            ? `${warning}，请手动补充物品信息`
+            : "未在通用库查到此条码，请手动补充",
+        );
+      }
+    } finally {
+      if (token === scanSession.current) {
+        scanBusyRef.current = false;
+        setScanBusy(false);
+      }
     }
   }
   function alertPage(f: string) {
@@ -322,7 +691,7 @@ export default function App() {
       const o = await identify(photo, s);
       if (token === aiSession.current) {
         setDraft({
-          ...newItem(),
+          ...newItem(defaultRoom),
           name: o.name,
           unit: o.unit,
           expiry: validDate(o.expiry) ? o.expiry : "",
@@ -337,8 +706,11 @@ export default function App() {
       if (token === aiSession.current) busy(false);
     }
   }
-  function openConfig(m: "configAI" | "sync" | "days") {
+  function openConfig(
+    m: "configAI" | "sync" | "days" | "spaces" | "barcode",
+  ) {
     backAI(false);
+    backScan(false);
     setModal(m);
   }
   const navs = [
@@ -359,7 +731,8 @@ export default function App() {
         maxHeight: desktop ? Math.min(height - 30, 960) : undefined,
         backgroundColor: C.paper,
         borderWidth: desktop ? 1.3 : 0,
-        borderColor: "#989e8c",
+        borderColor: desktop ? "#989e8c" : "#c9ccbf",
+        ...(framedMid ? { borderLeftWidth: 1, borderRightWidth: 1 } : {}),
         borderRadius: desktop ? 24 : 0,
         overflow: "hidden",
         ...(desktop ? { boxShadow: "5px 6px 0px #cdd1c3" } : {}),
@@ -370,7 +743,11 @@ export default function App() {
           between,
           {
             paddingHorizontal: 20,
-            paddingTop: desktop ? 17 : 13,
+            paddingTop: desktop
+              ? 17
+              : Platform.OS === "web"
+                ? ("calc(13px + env(safe-area-inset-top, 0px))" as unknown as number)
+                : 13,
             paddingBottom: 12,
             backgroundColor: C.paper,
           },
@@ -450,18 +827,31 @@ export default function App() {
           )}
         </View>
       ) : (
-        <ScrollView
-          ref={scroller}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          style={{ flex: 1 }}
-          contentContainerStyle={{
-            paddingHorizontal: 20,
-            paddingTop: 3,
-            paddingBottom: 22,
+        <View
+          {...(Platform.OS !== "web" ? nativeSwipe.panHandlers : {})}
+          style={{
+            flex: 1,
+            overflow: "hidden",
           }}
-          key={tab}
         >
+          <Animated.View
+            style={{
+              flex: 1,
+              opacity: pageOpacity,
+              transform: [{ translateX: pageX }],
+            }}
+          >
+            <ScrollView
+              ref={scroller}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              style={{ flex: 1 }}
+              contentContainerStyle={{
+                paddingHorizontal: 20,
+                paddingTop: 3,
+                paddingBottom: 22,
+              }}
+            >
           {tab !== "home" && (
             <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
               <T size={27} w="900">
@@ -479,7 +869,7 @@ export default function App() {
               items={liveItems}
               days={s.days}
               width={frame}
-              onAction={action}
+              period={dayPeriod()}
               onAlert={alertPage}
               onItem={detail}
               allItems={() => go("items")}
@@ -497,7 +887,9 @@ export default function App() {
                   backgroundColor: C.white,
                 }}
               >
-                <Search size={17} color={C.muted} />
+                <View style={{ flexShrink: 0 }}>
+                  <Search size={17} color={C.muted} />
+                </View>
                 <TextInput
                   accessibilityLabel="搜索物品或位置"
                   autoFocus={focusSearch}
@@ -507,6 +899,7 @@ export default function App() {
                   placeholderTextColor={C.muted}
                   style={{
                     flex: 1,
+                    minWidth: 0,
                     color: C.ink,
                     fontFamily: font,
                     fontSize: 14,
@@ -519,11 +912,7 @@ export default function App() {
                   </Btn>
                 )}
               </View>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 7 }}
-              >
+              <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
                 {["全部", ...allRooms].map((r) => (
                   <Chip
                     key={r}
@@ -532,7 +921,7 @@ export default function App() {
                     onPress={() => setRoom(r)}
                   />
                 ))}
-              </ScrollView>
+              </View>
               <ItemList
                 items={liveItems.filter(
                   (i) =>
@@ -548,47 +937,63 @@ export default function App() {
             </View>
           )}
           {tab === "spaces" && (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-              {allRooms.map((r, i) => {
-                const Icon = roomIcons[i] || Archive,
-                  arr = liveItems.filter((x) => x.room === r);
-                return (
-                  <Btn
-                    key={r}
-                    onPress={() => {
-                      go("items");
-                      setRoom(r);
-                    }}
-                    style={{
-                      ...box,
-                      width: "48%",
-                      backgroundColor: [
-                        C.peach,
-                        C.blue,
-                        C.green,
-                        "#f2dcd1",
-                        "#eee4c7",
-                        "#e2e5d8",
-                      ][i % 6],
-                      padding: 15,
-                      gap: 9,
-                      borderBottomWidth: 3,
-                    }}
-                  >
-                    <View style={between}>
-                      <Icon size={28} color={C.ink} />
-                      <ChevronRight size={16} />
+            <View style={{ gap: 12 }}>
+              {Array.from(
+                { length: Math.ceil(allRooms.length / 2) },
+                (_, rowIdx) => {
+                  const pair = allRooms.slice(rowIdx * 2, rowIdx * 2 + 2);
+                  return (
+                    <View
+                      key={rowIdx}
+                      style={{ flexDirection: "row", gap: 12 }}
+                    >
+                      {pair.map((r, offset) => {
+                        const i = rowIdx * 2 + offset,
+                          Icon = roomIcons[i] || Archive,
+                          arr = liveItems.filter((x) => x.room === r);
+                        return (
+                          <Btn
+                            key={r}
+                            onPress={() => {
+                              go("items");
+                              setRoom(r);
+                            }}
+                            style={{
+                              ...box,
+                              flex: 1,
+                              minWidth: 0,
+                              backgroundColor: [
+                                C.peach,
+                                C.blue,
+                                C.green,
+                                "#f2dcd1",
+                                "#eee4c7",
+                                "#e2e5d8",
+                              ][i % 6],
+                              padding: frame < 350 ? 12 : 15,
+                              gap: 9,
+                              borderBottomWidth: 3,
+                            }}
+                          >
+                            <View style={between}>
+                              <Icon size={28} color={C.ink} />
+                              <ChevronRight size={16} />
+                            </View>
+                            <T size={18} w="800">
+                              {r}
+                            </T>
+                            <T color={C.muted} size={12}>
+                              {arr.length} 种 ·{" "}
+                              {arr.reduce((a, v) => a + v.quantity, 0)} 件物品
+                            </T>
+                          </Btn>
+                        );
+                      })}
+                      {pair.length === 1 && <View style={{ flex: 1 }} />}
                     </View>
-                    <T size={18} w="800">
-                      {r}
-                    </T>
-                    <T color={C.muted} size={12}>
-                      {arr.length} 种 ·{" "}
-                      {arr.reduce((a, v) => a + v.quantity, 0)} 件物品
-                    </T>
-                  </Btn>
-                );
-              })}
+                  );
+                },
+              )}
             </View>
           )}
           {tab === "alerts" && (
@@ -651,17 +1056,9 @@ export default function App() {
               }}
             />
           )}
-          {tab === "home" && (
-            <View
-              style={[row, { justifyContent: "center", gap: 5, marginTop: 16 }]}
-            >
-              <CloudCheck size={12} color="#858a7d" />
-              <T size={10} color="#858a7d">
-                {saved ? "已保存在本机" : "正在保存"}
-              </T>
-            </View>
-          )}
         </ScrollView>
+          </Animated.View>
+        </View>
       )}
       <View
         style={{
@@ -670,7 +1067,11 @@ export default function App() {
           borderTopWidth: 1.3,
           borderTopColor: C.line,
           paddingTop: 7,
-          paddingBottom: desktop ? 8 : 9,
+          paddingBottom: desktop
+            ? 8
+            : Platform.OS === "web"
+              ? ("calc(9px + env(safe-area-inset-bottom, 0px))" as unknown as number)
+              : 9,
           justifyContent: "space-around",
         }}
       >
@@ -733,9 +1134,54 @@ export default function App() {
           );
         })}
       </View>
-      {!!modal && (
+      {shownModal === "scan" && (
+        <Animated.View
+          accessibilityViewIsModal
+          pointerEvents={modal === "scan" ? "auto" : "none"}
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 15,
+            backgroundColor: "#0e100e",
+            opacity: modalAnim,
+          }}
+        >
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+            style={{ flex: 1 }}
+          >
+            <Scanner
+              onCode={(code) => void onCode(code)}
+              onClose={close}
+              busy={scanBusy}
+              error={scanError}
+              barcode={barcode}
+              onBarcodeChange={(val) => {
+                setBarcode(val);
+                if (scanError) scanErr("");
+              }}
+              onSubmitManual={() => void onCode(barcode)}
+              providerLabel={
+                hasDomesticBarcodeConfig(s)
+                  ? barcodeProviderLabel[s.barcodeProvider]
+                  : "开源库"
+              }
+              onOpenProvider={() => {
+                scanSession.current++;
+                scanBusyRef.current = false;
+                setScanBusy(false);
+                backScan(true);
+                setModal("barcode");
+              }}
+              desktop={desktop}
+            />
+          </KeyboardAvoidingView>
+        </Animated.View>
+      )}
+      {!!shownModal && shownModal !== "scan" && (
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : undefined}
+          pointerEvents={modal ? "auto" : "none"}
           style={{
             position: "absolute",
             inset: 0,
@@ -743,16 +1189,21 @@ export default function App() {
             justifyContent: "flex-end",
           }}
         >
-          <Pressable
-            accessibilityLabel="关闭弹层"
-            onPress={close}
+          <Animated.View
             style={{
               position: "absolute",
               inset: 0,
               backgroundColor: "rgba(30,34,27,.4)",
+              opacity: modalAnim,
             }}
-          />
-          <View
+          >
+            <Pressable
+              accessibilityLabel="关闭弹层"
+              onPress={close}
+              style={{ flex: 1 }}
+            />
+          </Animated.View>
+          <Animated.View
             accessibilityViewIsModal
             style={{
               maxHeight: "90%",
@@ -761,31 +1212,52 @@ export default function App() {
               borderTopRightRadius: 23,
               borderTopWidth: 1.5,
               borderColor: C.ink,
-              paddingBottom: 8,
+              paddingBottom: desktop
+                ? 8
+                : Platform.OS === "web"
+                  ? ("calc(8px + env(safe-area-inset-bottom, 0px))" as unknown as number)
+                  : 8,
+              opacity: modalAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.4, 1],
+              }),
+              transform: [
+                {
+                  translateY: Animated.add(
+                    modalAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [56, 0],
+                    }),
+                    sheetDragY,
+                  ),
+                },
+              ],
             }}
           >
-            <View
-              style={{
-                height: 4,
-                width: 35,
-                backgroundColor: "#c4c6ba",
-                borderRadius: 2,
-                alignSelf: "center",
-                marginTop: 8,
-              }}
-            />
-            <View
-              style={[between, { paddingHorizontal: 20, paddingVertical: 13 }]}
-            >
-              <T size={22} w="800">
-                {labels[modal]}
-              </T>
-              <Circle label="关闭" size={31} onPress={close}>
-                <X size={16} />
-              </Circle>
+            <View {...(Platform.OS !== "web" ? nativeSheetPan.panHandlers : {})}>
+              <View
+                style={{
+                  height: 4,
+                  width: 35,
+                  backgroundColor: "#c4c6ba",
+                  borderRadius: 2,
+                  alignSelf: "center",
+                  marginTop: 8,
+                }}
+              />
+              <View
+                style={[between, { paddingHorizontal: 20, paddingVertical: 13 }]}
+              >
+                <T size={22} w="800">
+                  {labels[shownModal]}
+                </T>
+                <Circle label="关闭" size={31} onPress={close}>
+                  <X size={16} />
+                </Circle>
+              </View>
             </View>
             <ScrollView
-              key={modal}
+              key={shownModal}
               keyboardShouldPersistTaps="handled"
               style={{ flexGrow: 0, flexShrink: 1 }}
               contentContainerStyle={{
@@ -793,12 +1265,13 @@ export default function App() {
                 paddingBottom: 18,
               }}
             >
-              {modal === "add" && <QuickActions onAction={action} />}
-              {modal === "edit" && (
+              {shownModal === "add" && <QuickActions onAction={action} />}
+              {shownModal === "edit" && (
                 <Editor
                   key={draft.id}
                   item={draft}
                   availableRooms={allRooms}
+                  spacePlaces={s.spacePlaces}
                   onSave={(i) => {
                     save(i);
                     close();
@@ -806,7 +1279,7 @@ export default function App() {
                   }}
                 />
               )}
-              {modal === "detail" && current && (
+              {shownModal === "detail" && current && (
                 <Detail
                   item={current}
                   days={s.days}
@@ -822,20 +1295,7 @@ export default function App() {
                   }}
                 />
               )}
-              {modal === "scan" && (
-                <View style={{ gap: 15 }}>
-                  <Scanner onCode={onCode} />
-                  <Field
-                    label="输入条码数字"
-                    value={barcode}
-                    onChange={setBarcode}
-                    placeholder="例如 6901234567892"
-                  />
-                  {!!scanError && <T color={C.red}>{scanError}</T>}
-                  <Primary label="使用此条码" onPress={() => onCode(barcode)} />
-                </View>
-              )}
-              {modal === "ai" && (
+              {shownModal === "ai" && (
                 <View style={{ gap: 14 }}>
                   <T style={ss.hint}>
                     拍下包装正面，识别名称、单位和可见的到期日。保存前可以逐项修改。
@@ -881,7 +1341,15 @@ export default function App() {
                   {!!aiErr && <T color={C.red}>{aiErr}</T>}
                   {s.aiKey ? (
                     <>
-                      <T size={12} color={C.muted}>
+                      <T
+                        size={12}
+                        color={C.muted}
+                        style={
+                          Platform.OS === "web"
+                            ? ({ overflowWrap: "anywhere" } as TextStyle)
+                            : undefined
+                        }
+                      >
                         所选照片将发送至 {s.aiUrl}
                       </T>
                       <Primary
@@ -901,21 +1369,40 @@ export default function App() {
                   )}
                 </View>
               )}
-              {(modal === "sync" || modal === "configAI") && (
+              {(shownModal === "sync" || shownModal === "configAI") && (
                 <ConfigForm
                   s={s}
-                  type={modal}
+                  type={shownModal}
                   onSave={(v) => {
+                    if (shownModal === "sync") {
+                      const cleaned = sanitizeSyncSettings(v);
+                      setS(cleaned);
+                      close();
+                      if (!hasSyncConfig(cleaned)) {
+                        message("已清空远端同步配置");
+                      } else {
+                        message(
+                          cleaned.autoSync
+                            ? "同步配置已保存，已开启自动同步"
+                            : "同步配置已保存",
+                        );
+                        if (cleaned.autoSync) {
+                          setTimeout(() => void runAutoSync("pull"), 100);
+                        }
+                      }
+                      return;
+                    }
                     setS(v);
-                    if (modal === "configAI" && returnAI) setModal("ai");
+                    if (returnAI) setModal("ai");
                     else close();
                     message("配置已保存");
                   }}
                   onSync={async (v) => {
-                    const result = await syncItems(items, v);
+                    const cleaned = sanitizeSyncSettings(v);
+                    const result = await syncItems(items, cleaned);
                     setItems((prev) => merge(prev, result));
                     setS({
-                      ...v,
+                      ...cleaned,
                       lastSync: new Date().toLocaleString("zh-CN"),
                     });
                     close();
@@ -923,7 +1410,7 @@ export default function App() {
                   }}
                 />
               )}
-              {modal === "days" && (
+              {shownModal === "days" && (
                 <View style={{ gap: 10 }}>
                   {[1, 3, 7, 14, 30].map((d) => (
                     <Btn
@@ -947,29 +1434,104 @@ export default function App() {
                   ))}
                 </View>
               )}
+              {shownModal === "spaces" && (
+                <SpaceConfig
+                  spacePlaces={s.spacePlaces}
+                  itemCounts={roomCounts}
+                  onSave={(nextSpacePlaces, renames) => {
+                    const resolveRoom = (r: string) => {
+                      let cur = r;
+                      for (const [from, to] of renames) {
+                        if (cur === from) cur = to;
+                      }
+                      return cur;
+                    };
+                    if (renames.length) {
+                      setItems((prev) =>
+                        prev.map((it) => {
+                          const nextRoom = resolveRoom(it.room);
+                          return nextRoom !== it.room
+                            ? { ...it, room: nextRoom, updated: Date.now() }
+                            : it;
+                        }),
+                      );
+                      if (room !== "全部") setRoom(resolveRoom(room));
+                      scheduleAutoPush();
+                    }
+                    setS((prev) => ({
+                      ...prev,
+                      spacePlaces: normalizeSpacePlaces(nextSpacePlaces),
+                    }));
+                    close();
+                    message("空间与位置已保存");
+                  }}
+                />
+              )}
+              {shownModal === "barcode" && (
+                <BarcodeConfig
+                  s={s}
+                  onSave={(v) => {
+                    const cleaned = sanitizeBarcodeSettings(v);
+                    setS(cleaned);
+                    if (returnScan) {
+                      backScan(false);
+                      setModal("scan");
+                    } else {
+                      close();
+                    }
+                    message("条码库配置已保存");
+                  }}
+                />
+              )}
             </ScrollView>
-          </View>
+          </Animated.View>
         </KeyboardAvoidingView>
       )}
-      {!!notice && (
-        <View
+      {!!shownNotice && (
+        <Animated.View
           pointerEvents="none"
           style={{
             position: "absolute",
             zIndex: 20,
-            bottom: modal ? 16 : 72,
+            ...(shownModal
+              ? {
+                  top: desktop
+                    ? 16
+                    : Platform.OS === "web"
+                      ? ("calc(12px + env(safe-area-inset-top, 0px))" as unknown as number)
+                      : 12,
+                }
+              : {
+                  bottom: desktop
+                    ? 74
+                    : Platform.OS === "web"
+                      ? ("calc(74px + env(safe-area-inset-bottom, 0px))" as unknown as number)
+                      : 74,
+                }),
             alignSelf: "center",
             maxWidth: "91%",
             borderRadius: 12,
             backgroundColor: C.ink,
             paddingHorizontal: 16,
             paddingVertical: 11,
+            opacity: toastAnim,
+            transform: [
+              {
+                translateY: toastAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [shownModal ? -8 : 8, 0],
+                }),
+              },
+            ],
+            ...(Platform.OS === "web"
+              ? { boxShadow: "0 4px 12px rgba(0,0,0,0.18)" }
+              : {}),
           }}
         >
           <T size={13} color="#fff">
-            {notice}
+            {shownNotice}
           </T>
-        </View>
+        </Animated.View>
       )}
     </View>
   );

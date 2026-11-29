@@ -88,7 +88,7 @@ export function Btn({
       onPress={onPress}
       style={({ pressed }) => [
         style,
-        pressed && { opacity: 0.73 },
+        pressed && { opacity: 0.85, transform: [{ scale: 0.975 }] },
         disabled && { opacity: 0.48 },
       ]}
     >
@@ -184,6 +184,7 @@ export function Field({
   placeholder = "",
   password = false,
   numeric = false,
+  flex = false,
 }: {
   label: string;
   value: string;
@@ -191,9 +192,10 @@ export function Field({
   placeholder?: string;
   password?: boolean;
   numeric?: boolean;
+  flex?: boolean;
 }) {
   return (
-    <View style={{ gap: 8, flexGrow: 1, flexBasis: 0, minWidth: 80 }}>
+    <View style={[{ gap: 8 }, flex ? { flex: 1, minWidth: 0 } : { width: "100%" }]}>
       <T size={13} w="700">
         {label}
       </T>
@@ -216,6 +218,8 @@ export function Field({
           paddingVertical: 12,
           fontSize: 15,
           minHeight: 44,
+          minWidth: 0,
+          width: "100%",
         }}
       />
     </View>

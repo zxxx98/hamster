@@ -14,9 +14,10 @@
     },
     "plugins": [
       [
-        "expo-camera",
+        "react-native-vision-camera",
         {
-          "cameraPermission": "允许屋簿扫描物品条形码"
+          "cameraPermissionText": "允许屋簿扫描物品条形码与二维码",
+          "enableCodeScanner": true
         }
       ],
       [

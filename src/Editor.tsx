@@ -1,5 +1,11 @@
-import { useState } from "react";
-import { View } from "react-native";
+import { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Platform,
+  TextInput,
+  TextStyle,
+  View,
+} from "react-native";
 import {
   Minus,
   Plus,
@@ -8,6 +14,11 @@ import {
   CalendarDays,
   Package,
   Barcode,
+  Camera,
+  ImagePlus,
+  Search,
+  Sparkles,
+  X,
 } from "lucide-react-native";
 import {
   T,
@@ -20,6 +31,7 @@ import {
   Btn,
   Circle,
   between,
+  font,
 } from "./ui";
 import {
   Item,
@@ -29,23 +41,79 @@ import {
   dueSoon,
   needsStock,
 } from "./model";
-import { ItemArt } from "./Art";
+import { ItemArt, ItemVisual, OnlineIcon } from "./Art";
+import {
+  iconCategories,
+  localKinds,
+  searchOnlineIcons,
+  isValidIconId,
+} from "./icons";
+import { pickItemImage } from "./device";
 export function Editor({
   item,
   availableRooms,
+  spacePlaces,
   onSave,
 }: {
   item: Item;
   availableRooms: string[];
+  spacePlaces: Record<string, string[]>;
   onSave: (i: Item) => void;
 }) {
   const [v, set] = useState(item),
     [custom, setCustom] = useState(false),
     [amount, setAmount] = useState(String(v.quantity)),
     [minimum, setMinimum] = useState(String(v.min)),
-    [error, err] = useState("");
+    [error, err] = useState(""),
+    [showIcons, setShowIcons] = useState(false),
+    [iconCat, setIconCat] = useState(iconCategories[0].id),
+    [iconQuery, setIconQuery] = useState(""),
+    [searching, setSearching] = useState(false),
+    [searchResults, setSearchResults] = useState<string[]>([]),
+    [searchErr, setSearchErr] = useState(""),
+    [imgError, setImgError] = useState("");
   const change = (k: keyof Item, val: string) =>
     set((a) => ({ ...a, [k]: val }));
+
+  useEffect(() => {
+    const q = iconQuery.trim();
+    if (!q) {
+      setSearchResults([]);
+      setSearchErr("");
+      setSearching(false);
+      return;
+    }
+    const ac = new AbortController();
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      setSearchErr("");
+      try {
+        const res = await searchOnlineIcons(q, ac.signal);
+        if (!ac.signal.aborted) setSearchResults(res);
+      } catch (e) {
+        if (!ac.signal.aborted) {
+          setSearchErr(e instanceof Error ? e.message : "图标搜索失败");
+        }
+      } finally {
+        if (!ac.signal.aborted) setSearching(false);
+      }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+  }, [iconQuery]);
+
+  async function chooseImage(camera: boolean) {
+    try {
+      setImgError("");
+      const uri = await pickItemImage(camera);
+      if (uri) change("image", uri);
+    } catch (e) {
+      setImgError(e instanceof Error ? e.message : "读取图片失败");
+    }
+  }
+
   function save() {
     if (!v.room.trim()) return err("请填写空间名称");
     if (!v.name.trim()) return err("请填写物品名称");
@@ -64,6 +132,10 @@ export function Editor({
       updated: Date.now(),
     });
   }
+
+  const presetPlaces = !custom ? spacePlaces[v.room] || [] : [];
+  const activeCategory = iconCategories.find((c) => c.id === iconCat);
+
   return (
     <View style={{ gap: 16 }}>
       <Field
@@ -72,9 +144,283 @@ export function Editor({
         value={v.name}
         onChange={(s) => change("name", s)}
       />
-      <View style={[row, { gap: 10 }]}>
-        <Field label="数量" numeric value={amount} onChange={setAmount} />
+      <View
+        style={{
+          ...box,
+          borderColor: "#d1d3c7",
+          backgroundColor: C.white,
+          padding: 13,
+          gap: 12,
+        }}
+      >
+        <View style={[row, { gap: 12, alignItems: "center" }]}>
+          <View style={{ flexShrink: 0 }}>
+            <ItemVisual item={v} size={60} radius={13} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+            <View style={{ gap: 2 }}>
+              <T size={13} w="700">
+                物品图标与图片
+              </T>
+              <T size={11} color={C.muted}>
+                {v.image
+                  ? "已添加图片（优先显示）"
+                  : isValidIconId(v.icon)
+                    ? "已选线上图标"
+                    : "使用手绘图标"}
+              </T>
+            </View>
+            <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+              <Btn
+                label="上传图片"
+                onPress={() => chooseImage(false)}
+                style={{
+                  ...box,
+                  borderRadius: 16,
+                  borderColor: "#d1d3c7",
+                  backgroundColor: C.paper,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  ...row,
+                  gap: 5,
+                }}
+              >
+                <ImagePlus size={14} color={C.ink} />
+                <T size={12} w="600">
+                  上传图片
+                </T>
+              </Btn>
+              <Btn
+                label="拍照"
+                onPress={() => chooseImage(true)}
+                style={{
+                  ...box,
+                  borderRadius: 16,
+                  borderColor: "#d1d3c7",
+                  backgroundColor: C.paper,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  ...row,
+                  gap: 5,
+                }}
+              >
+                <Camera size={14} color={C.ink} />
+                <T size={12} w="600">
+                  拍照
+                </T>
+              </Btn>
+              <Btn
+                label={showIcons ? "收起图标" : "选择图标"}
+                onPress={() => setShowIcons((x) => !x)}
+                style={{
+                  ...box,
+                  borderRadius: 16,
+                  borderColor: showIcons ? C.ink : "#d1d3c7",
+                  backgroundColor: showIcons ? "#fff2bf" : C.paper,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  ...row,
+                  gap: 5,
+                }}
+              >
+                <Sparkles size={14} color={C.ink} />
+                <T size={12} w="600">
+                  {showIcons ? "收起图标" : "选择图标"}
+                </T>
+              </Btn>
+              {!!v.image && (
+                <Btn
+                  label="移除图片"
+                  onPress={() => change("image", "")}
+                  style={{
+                    ...box,
+                    borderRadius: 16,
+                    borderColor: "#e5c3bd",
+                    backgroundColor: "#fdf3f1",
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    ...row,
+                    gap: 4,
+                  }}
+                >
+                  <X size={13} color={C.red} />
+                  <T size={12} w="600" color={C.red}>
+                    移除图片
+                  </T>
+                </Btn>
+              )}
+            </View>
+          </View>
+        </View>
+        {!!imgError && (
+          <T size={12} color={C.red}>
+            {imgError}
+          </T>
+        )}
+        {showIcons && (
+          <View
+            style={{
+              gap: 10,
+              borderTopWidth: 1,
+              borderTopColor: "#e5e5da",
+              paddingTop: 12,
+            }}
+          >
+            {!!v.image && (
+              <T size={11} color={C.muted}>
+                当前已添加图片，列表与详情将优先显示图片；移除图片后会显示所选图标。
+              </T>
+            )}
+            <View
+              style={{
+                ...box,
+                ...row,
+                borderColor: "#c1c4b6",
+                backgroundColor: C.paper,
+                paddingHorizontal: 10,
+                gap: 7,
+              }}
+            >
+              <View style={{ flexShrink: 0 }}>
+                <Search size={15} color={C.muted} />
+              </View>
+              <TextInput
+                accessibilityLabel="搜索线上图标"
+                value={iconQuery}
+                onChangeText={setIconQuery}
+                placeholder="搜索线上图标（如 牛奶、咖啡、coffee）"
+                placeholderTextColor="#93958b"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  color: C.ink,
+                  fontFamily: font,
+                  fontSize: 13,
+                  paddingVertical: 10,
+                }}
+              />
+              {!!iconQuery && (
+                <Btn onPress={() => setIconQuery("")} label="清除图标搜索">
+                  <X size={15} color={C.muted} />
+                </Btn>
+              )}
+            </View>
+            {!iconQuery.trim() && (
+              <View style={[row, { flexWrap: "wrap", gap: 6 }]}>
+                {iconCategories.map((c) => (
+                  <Chip
+                    key={c.id}
+                    title={c.label}
+                    active={iconCat === c.id}
+                    onPress={() => setIconCat(c.id)}
+                  />
+                ))}
+                <Chip
+                  title="屋簿手绘"
+                  active={iconCat === "local"}
+                  onPress={() => setIconCat("local")}
+                />
+              </View>
+            )}
+            {searching ? (
+              <View style={{ paddingVertical: 14, alignItems: "center" }}>
+                <ActivityIndicator color={C.ink} />
+              </View>
+            ) : searchErr ? (
+              <T size={12} color={C.red}>
+                {searchErr}
+              </T>
+            ) : iconQuery.trim() ? (
+              searchResults.length ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {searchResults.map((id) => {
+                    const selected = v.icon === id;
+                    return (
+                      <Btn
+                        key={id}
+                        label={"选择图标 " + id}
+                        onPress={() => change("icon", id)}
+                        style={{
+                          width: 44,
+                          height: 44,
+                          borderRadius: 11,
+                          borderWidth: 1.4,
+                          borderColor: selected ? C.ink : "#d9dbd0",
+                          backgroundColor: selected ? "#fff2bf" : C.paper,
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        <OnlineIcon id={id} size={28} />
+                      </Btn>
+                    );
+                  })}
+                </View>
+              ) : (
+                <T size={12} color={C.muted}>
+                  没有找到匹配的线上图标，可换个关键词试试
+                </T>
+              )
+            ) : iconCat === "local" ? (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {localKinds.map((k) => {
+                  const selected = !isValidIconId(v.icon) && v.kind === k.id;
+                  return (
+                    <Btn
+                      key={k.id}
+                      label={"选择手绘 " + k.label}
+                      onPress={() =>
+                        set((a) => ({ ...a, kind: k.id, icon: "" }))
+                      }
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 11,
+                        borderWidth: 1.4,
+                        borderColor: selected ? C.ink : "#d9dbd0",
+                        backgroundColor: selected ? "#fff2bf" : C.paper,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <ItemArt kind={k.id} size={36} />
+                    </Btn>
+                  );
+                })}
+              </View>
+            ) : (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {(activeCategory?.icons || []).map((id) => {
+                  const selected = v.icon === id;
+                  return (
+                    <Btn
+                      key={id}
+                      label={"选择图标 " + id}
+                      onPress={() => change("icon", id)}
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 11,
+                        borderWidth: 1.4,
+                        borderColor: selected ? C.ink : "#d9dbd0",
+                        backgroundColor: selected ? "#fff2bf" : C.paper,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <OnlineIcon id={id} size={28} />
+                    </Btn>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        )}
+      </View>
+      <View style={[row, { gap: 10, alignItems: "flex-start" }]}>
+        <Field flex label="数量" numeric value={amount} onChange={setAmount} />
         <Field
+          flex
           label="单位"
           value={v.unit}
           onChange={(s) => change("unit", s)}
@@ -114,20 +460,41 @@ export function Editor({
           />
         )}
       </View>
-      <Field
-        label="具体位置"
-        placeholder="例如 冰箱冷藏层"
-        value={v.place}
-        onChange={(s) => change("place", s)}
-      />
-      <View style={[row, { gap: 10 }]}>
+      <View style={{ gap: 8 }}>
         <Field
+          label="具体位置"
+          placeholder="例如 冰箱冷藏层"
+          value={v.place}
+          onChange={(s) => change("place", s)}
+        />
+        {presetPlaces.length > 0 && (
+          <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+            {presetPlaces.map((p) => (
+              <Chip
+                key={p}
+                title={p}
+                active={v.place === p}
+                onPress={() => change("place", p)}
+              />
+            ))}
+          </View>
+        )}
+      </View>
+      <View style={[row, { gap: 10, alignItems: "flex-start" }]}>
+        <Field
+          flex
           label="到期日（选填）"
           placeholder="YYYY-MM-DD"
           value={v.expiry}
           onChange={(s) => change("expiry", s)}
         />
-        <Field label="补货线" numeric value={minimum} onChange={setMinimum} />
+        <Field
+          flex
+          label="补货线"
+          numeric
+          value={minimum}
+          onChange={setMinimum}
+        />
       </View>
       <Field
         label="商品条码（选填）"
@@ -158,13 +525,19 @@ export function Detail({
   return (
     <View style={{ gap: 17 }}>
       <View style={[row, { gap: 16 }]}>
-        <View
-          style={{ backgroundColor: "#e9edde", borderRadius: 15, padding: 7 }}
-        >
-          <ItemArt kind={item.kind} size={72} />
+        <View style={{ flexShrink: 0 }}>
+          <ItemVisual item={item} size={80} radius={15} />
         </View>
-        <View style={{ flex: 1, gap: 6 }}>
-          <T size={22} w="800">
+        <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+          <T
+            size={22}
+            w="800"
+            style={
+              Platform.OS === "web"
+                ? ({ overflowWrap: "anywhere" } as TextStyle)
+                : undefined
+            }
+          >
             {item.name}
           </T>
           <T color={C.muted}>
@@ -188,23 +561,45 @@ export function Detail({
           ...(item.barcode ? [[Barcode, "条形码", item.barcode]] : []),
         ].map(([Icon, label, val]) => {
           const I = Icon as typeof MapPin;
+          const webWrap =
+            Platform.OS === "web"
+              ? ({
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
+                } as TextStyle)
+              : undefined;
           return (
-            <View key={String(label)} style={between}>
-              <View style={[row, { gap: 7 }]}>
-                <I size={16} color={C.muted} />
+            <View
+              key={String(label)}
+              style={[between, { gap: 12, alignItems: "flex-start" }]}
+            >
+              <View style={[row, { gap: 7, flexShrink: 0 }]}>
+                <View style={{ flexShrink: 0 }}>
+                  <I size={16} color={C.muted} />
+                </View>
                 <T color={C.muted} size={13}>
                   {String(label)}
                 </T>
               </View>
-              <T w="600" size={13}>
+              <T
+                w="600"
+                size={13}
+                style={
+                  webWrap
+                    ? [{ flex: 1, minWidth: 0, textAlign: "right" }, webWrap]
+                    : { flex: 1, minWidth: 0, textAlign: "right" }
+                }
+              >
                 {String(val)}
               </T>
             </View>
           );
         })}
       </View>
-      <View style={between}>
-        <T w="700">现有数量</T>
+      <View style={[between, { gap: 12 }]}>
+        <T w="700" style={{ flexShrink: 0 }}>
+          现有数量
+        </T>
         <View style={[row, { gap: 15 }]}>
           <Circle
             onPress={() =>

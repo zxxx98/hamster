@@ -1,0 +1,284 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - app.json
+      - package.json
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: Optional custom release notes
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      version: ${{ steps.check.outputs.version }}
+      version_code: ${{ steps.check.outputs.version_code }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Checkout repository with history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Detect version change
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+
+          function readJsonLocal(file) {
+            if (!fs.existsSync(file)) return null;
+            return JSON.parse(fs.readFileSync(file, "utf8"));
+          }
+
+          function readJsonAt(ref, file) {
+            if (!ref) return null;
+            try {
+              const raw = execFileSync("git", ["show", `${ref}:${file}`], {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "ignore"],
+              });
+              return JSON.parse(raw);
+            } catch {
+              return null;
+            }
+          }
+
+          function hasCommit(ref) {
+            if (!ref) return false;
+            try {
+              execFileSync("git", ["rev-parse", "--verify", ref], {
+                stdio: ["ignore", "ignore", "ignore"],
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          }
+
+          const eventName = process.env.EVENT_NAME || "push";
+          const beforeSha = (process.env.BEFORE_SHA || "").trim();
+          const zeroSha = /^0+$/.test(beforeSha);
+
+          const currApp = readJsonLocal("app.json");
+          const currPkg = readJsonLocal("package.json");
+          const currAppVer = String(currApp?.expo?.version || "").trim();
+          const currPkgVer = String(currPkg?.version || "").trim();
+
+          let shouldBuild = false;
+          let version = currAppVer || currPkgVer;
+
+          if (eventName === "workflow_dispatch") {
+            shouldBuild = true;
+          } else {
+            let baseRef = !zeroSha && hasCommit(beforeSha) ? beforeSha : null;
+            if (!baseRef && hasCommit("HEAD~1")) {
+              baseRef = "HEAD~1";
+            }
+            const prevApp = baseRef ? readJsonAt(baseRef, "app.json") : null;
+            const prevPkg = baseRef ? readJsonAt(baseRef, "package.json") : null;
+            const prevAppVer = String(prevApp?.expo?.version || "").trim();
+            const prevPkgVer = String(prevPkg?.version || "").trim();
+
+            const appChanged = Boolean(currAppVer && currAppVer !== prevAppVer);
+            const pkgChanged = Boolean(currPkgVer && currPkgVer !== prevPkgVer);
+
+            if (appChanged) {
+              shouldBuild = true;
+              version = currAppVer;
+            } else if (pkgChanged) {
+              shouldBuild = true;
+              version = currPkgVer;
+            }
+          }
+
+          if (shouldBuild && !/^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$/.test(version)) {
+            throw new Error(`Invalid version string: "${version}"`);
+          }
+
+          const explicitCode = currApp?.expo?.android?.versionCode;
+          let versionCode = 1;
+          if (Number.isInteger(explicitCode) && explicitCode > 0) {
+            versionCode = explicitCode;
+          } else {
+            const m = version.match(/^(\d+)\.(\d+)\.(\d+)/);
+            if (m) {
+              versionCode = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+            }
+          }
+
+          const out = process.env.GITHUB_OUTPUT;
+          const lines = [
+            `should_build=${shouldBuild}`,
+            `version=${version}`,
+            `version_code=${versionCode}`,
+            `tag=v${version}`,
+          ].join("\n") + "\n";
+
+          if (out) {
+            fs.appendFileSync(out, lines, "utf8");
+          }
+          console.log(lines.trim());
+          EOF
+
+  build-and-release:
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Sync version into app.json
+        env:
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ needs.check-version.outputs.version_code }}
+        run: |
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
+          cfg.expo = cfg.expo || {};
+          cfg.expo.version = process.env.APP_VERSION;
+          cfg.expo.android = cfg.expo.android || {};
+          cfg.expo.android.versionCode = Number(process.env.ANDROID_VERSION_CODE);
+          fs.writeFileSync("app.json", JSON.stringify(cfg, null, 2) + "\n", "utf8");
+          EOF
+
+      - name: Prebuild Android native project
+        run: npx expo prebuild --platform android --non-interactive --clean
+
+      - name: Prepare Gradle init script & optional release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          INIT_GRADLE="${RUNNER_TEMP}/wubu-ci-init.gradle"
+          cat > "$INIT_GRADLE" <<'GRADLE'
+          gradle.projectsLoaded {
+            rootProject.ext.set("VisionCamera_enableCodeScanner", true)
+          }
+
+          gradle.beforeProject { proj ->
+            if (proj.name == "app") {
+              proj.afterEvaluate {
+                def ksPath = System.getenv("WUBU_KEYSTORE_PATH")
+                if (ksPath && proj.extensions.findByName("android") != null) {
+                  def androidExt = proj.extensions.getByName("android")
+                  androidExt.signingConfigs {
+                    release {
+                      storeFile proj.file(ksPath)
+                      storePassword System.getenv("WUBU_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("WUBU_KEY_ALIAS")
+                      keyPassword System.getenv("WUBU_KEY_PASSWORD")
+                    }
+                  }
+                  androidExt.buildTypes.release.signingConfig = androidExt.signingConfigs.release
+                }
+              }
+            }
+          }
+          GRADLE
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            KS_FILE="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_FILE"
+            echo "WUBU_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "WUBU_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "WUBU_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "WUBU_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Configured release keystore signing from repository secrets."
+          else
+            echo "::notice::Release keystore secrets not configured; using Expo default debug keystore signing so APK remains installable for personal use."
+          fi
+
+      - name: Build Android Release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            --no-daemon \
+            -I "${RUNNER_TEMP}/wubu-ci-init.gradle" \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+
+      - name: Package release APK & checksum
+        env:
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Missing built APK at $APK_SRC" >&2
+            exit 1
+          fi
+          mkdir -p release-artifacts
+          APK_OUT="release-artifacts/wubu-v${APP_VERSION}-android.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          (cd release-artifacts && sha256sum "wubu-v${APP_VERSION}-android.apk" > "wubu-v${APP_VERSION}-android.apk.sha256")
+          ls -lh release-artifacts/
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wubu-v${{ needs.check-version.outputs.version }}-android-apk
+          path: release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ needs.check-version.outputs.tag }}
+          name: 屋簿 WUBU ${{ needs.check-version.outputs.tag }}
+          body: ${{ inputs.release_notes }}
+          generate_release_notes: true
+          files: |
+            release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk
+            release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk.sha256

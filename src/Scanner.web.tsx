@@ -1,70 +1,55 @@
-import { useEffect, useRef, useState } from "react";
-import type { IScannerControls } from "@zxing/browser";
+import { useState } from "react";
 import { View } from "react-native";
-import { T, Primary, C } from "./ui";
-export default function Scanner({ onCode }: { onCode: (s: string) => void }) {
-  const video = useRef<HTMLVideoElement>(null),
-    cb = useRef(onCode);
-  cb.current = onCode;
-  const [message, setMessage] = useState("将商品条形码放入取景框"),
-    [active, setActive] = useState(false);
-  useEffect(() => {
-    if (!active || !video.current) return;
-    let ended = false,
-      found = false;
-    let controls: IScannerControls | undefined;
-    const element = video.current;
-    async function startCamera() {
-      try {
-        const { BrowserMultiFormatReader } = await import("@zxing/browser");
-        if (ended) return;
-        const reader = new BrowserMultiFormatReader();
-        controls = await reader.decodeFromConstraints(
-          { video: { facingMode: { ideal: "environment" } } },
-          element,
-          (result, _error, scanner) => {
-            if (!result || ended || found) return;
-            found = true;
-            scanner.stop();
-            cb.current(result.getText());
-          },
-        );
-        if (ended) controls.stop();
-      } catch {
-        if (!ended) {
-          setMessage("无法打开摄像头，请检查权限或输入条码数字");
-          setActive(false);
-        }
-      }
-    }
-    void startCamera();
-    return () => {
-      ended = true;
-      controls?.stop();
-    };
-  }, [active]);
+import { ScannerOverlay, ScannerProps, calcScanBox } from "./scanRegion";
+
+export default function Scanner({
+  onClose,
+  busy,
+  error,
+  barcode,
+  onBarcodeChange,
+  onSubmitManual,
+  providerLabel,
+  onOpenProvider,
+  desktop,
+}: ScannerProps) {
+  const [viewSize, setViewSize] = useState({ width: 375, height: 667 });
+  const [torch, setTorch] = useState(false);
+
+  const scanBox = calcScanBox(viewSize.width, viewSize.height);
+
   return (
-    <View style={{ gap: 12 }}>
-      {active && (
-        <video
-          ref={video}
-          autoPlay
-          muted
-          playsInline
-          style={{
-            width: "100%",
-            maxHeight: 240,
-            background: "#222",
-            borderRadius: 12,
-          }}
-        />
-      )}
-      <T color={C.muted} size={13}>
-        {message}
-      </T>
-      {!active && (
-        <Primary label="打开摄像头" onPress={() => setActive(true)} />
-      )}
+    <View
+      style={{ flex: 1, backgroundColor: "#141815" }}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        if (width > 0 && height > 0) {
+          setViewSize((prev) =>
+            prev.width === width && prev.height === height
+              ? prev
+              : { width, height },
+          );
+        }
+      }}
+    >
+      <ScannerOverlay
+        scanBox={scanBox}
+        active={!busy}
+        busy={busy}
+        statusText="真机端将使用 VisionCamera 全屏扫码（当前为 UI 预览）"
+        error={error}
+        canTorch={true}
+        torch={torch}
+        onToggleTorch={() => setTorch((t) => !t)}
+        cameraUnavailable={false}
+        barcode={barcode}
+        onBarcodeChange={onBarcodeChange}
+        onSubmitManual={onSubmitManual}
+        providerLabel={providerLabel}
+        onOpenProvider={onOpenProvider}
+        onClose={onClose}
+        desktop={desktop}
+      />
     </View>
   );
 }

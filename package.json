@@ -14,10 +14,8 @@
   "dependencies": {
     "@aws-crypto/sha256-js": "^5.2.0",
     "@react-native-async-storage/async-storage": "2.2.0",
-    "@zxing/browser": "^0.1.5",
     "base-64": "^1.0.0",
     "expo": "~54.0.38",
-    "expo-camera": "~17.0.10",
     "expo-image-picker": "~17.0.10",
     "expo-notifications": "~0.32.17",
     "expo-secure-store": "~15.0.8",
@@ -27,6 +25,7 @@
     "react-native": "0.81.5",
     "react-native-safe-area-context": "~5.6.0",
     "react-native-svg": "15.12.1",
+    "react-native-vision-camera": "^4.7.3",
     "react-native-web": "^0.21.2"
   },
   "devDependencies": {
