@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "屋簿",
+    "slug": "wubu",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "app.wubu.home",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "app.wubu.home"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "允许屋簿扫描物品条形码"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "选择需要识别的物品照片",
+          "cameraPermission": "拍摄需要识别的物品"
+        }
+      ],
+      "expo-notifications",
+      "expo-secure-store"
+    ],
+    "icon": "./assets/icon.png"
+  }
+}

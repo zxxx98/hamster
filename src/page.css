@@ -1,0 +1,74 @@
+@font-face {
+  font-family: "Wubu Sans";
+  src: url("/wubu-sans.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+:root {
+  color-scheme: light;
+}
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+body {
+  background-color: #eaece5;
+  background-image: radial-gradient(#bfc4b8 0.7px, transparent 0.8px);
+  background-size: 12px 12px;
+}
+#root {
+  height: 100dvh;
+  display: flex;
+  justify-content: center;
+  position: relative;
+  isolation: isolate;
+}
+button,
+input,
+textarea {
+  font: inherit;
+}
+*:focus-visible {
+  outline: 2px solid #37775c;
+  outline-offset: 2px;
+}
+::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+@media (min-width: 660px) {
+  #root:before,
+  #root:after {
+    content: "";
+    position: fixed;
+    pointer-events: none;
+    z-index: -1;
+    width: 150px;
+    height: 195px;
+    border: 1px solid #c3c6ba;
+    border-radius: 9px;
+    background:
+      repeating-linear-gradient(
+          to bottom,
+          transparent 0 18px,
+          #c8cbbf 18px 19px
+        )
+        center 65% / 67% 39% no-repeat,
+      #eeefe8;
+    box-shadow:
+      4px 4px 0 #e1e3d9,
+      5px 5px 0 #c6cabc;
+    opacity: 0.55;
+  }
+  #root:before {
+    left: -82px;
+    top: 64%;
+    transform: rotate(-16deg);
+  }
+  #root:after {
+    right: -83px;
+    top: 9%;
+    transform: rotate(17deg);
+  }
+}
