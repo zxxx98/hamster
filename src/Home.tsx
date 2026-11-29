@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { View } from "react-native";
 import {
   ArrowUpRight,
@@ -27,7 +28,11 @@ const entries: { id: Action; label: string; color: string }[] = [
   { id: "ai", label: "AI 识物", color: C.green },
   { id: "edit", label: "手动录入", color: C.peach },
 ];
-export function QuickActions({ onAction }: { onAction: (a: Action) => void }) {
+export const QuickActions = memo(function QuickActions({
+  onAction,
+}: {
+  onAction: (a: Action) => void;
+}) {
   return (
     <View style={[row, { gap: 10 }]}>
       {entries.map((e) => (
@@ -59,8 +64,8 @@ export function QuickActions({ onAction }: { onAction: (a: Action) => void }) {
       ))}
     </View>
   );
-}
-export function ItemList({
+});
+export const ItemList = memo(function ItemList({
   items,
   days,
   onItem,
@@ -142,7 +147,7 @@ export function ItemList({
   ) : (
     <Empty>{empty}</Empty>
   );
-}
+});
 function AlertCard({
   type,
   count,
@@ -222,7 +227,7 @@ const heroTheme: Record<
     div: "#98a7bd",
   },
 };
-export default function Home({
+const Home = memo(function Home({
   items,
   days,
   width,
@@ -369,4 +374,5 @@ export default function Home({
       </View>
     </View>
   );
-}
+});
+export default Home;

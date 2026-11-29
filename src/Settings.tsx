@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Switch, View } from "react-native";
 import {
   Bell,
@@ -47,7 +47,7 @@ type Props = {
   count: number;
   availableUpdate?: ReleaseInfo | null;
 };
-export function SettingsPage({
+export const SettingsPage = memo(function SettingsPage({
   s,
   open,
   toggle,
@@ -193,7 +193,7 @@ export function SettingsPage({
       </View>
     </View>
   );
-}
+});
 export function ConfigForm({
   s,
   type,

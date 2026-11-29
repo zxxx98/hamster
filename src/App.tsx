@@ -1,4 +1,12 @@
-import { useState, useRef, useEffect } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   View,
   ScrollView,
@@ -10,6 +18,7 @@ import {
   AppState,
   Image,
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   TextStyle,
   Animated,
@@ -99,7 +108,9 @@ import {
   cleanupOldApks,
 } from "./updater";
 import Scanner from "./Scanner";
-type Tab = "home" | "items" | "spaces" | "settings" | "alerts";
+import TabPager, { TabPagerHandle } from "./TabPager";
+type MainTab = "home" | "items" | "spaces" | "settings";
+type Tab = MainTab | "alerts";
 type Modal =
   | "add"
   | "scan"
@@ -134,15 +145,209 @@ const labels = {
   update: "应用更新",
 };
 const roomIcons = [Milk, Bath, Sofa, BedDouble, Archive, DoorOpen];
-const mainTabs: Tab[] = ["home", "items", "spaces", "settings"];
-function swipeTarget(cur: Tab, dx: number): Tab | null {
-  if (cur === "alerts") return dx > 0 ? "home" : null;
-  const idx = mainTabs.indexOf(cur);
-  if (idx === -1) return null;
-  if (dx < 0) return idx < mainTabs.length - 1 ? mainTabs[idx + 1] : null;
-  if (dx > 0) return idx > 0 ? mainTabs[idx - 1] : null;
-  return null;
-}
+const mainTabs: MainTab[] = ["home", "items", "spaces", "settings"];
+const tabScrollStyle = { flex: 1 } as const;
+const tabScrollContent = {
+  paddingHorizontal: 20,
+  paddingTop: 3,
+  paddingBottom: 22,
+} as const;
+const ItemsTab = memo(function ItemsTab({
+  items,
+  days,
+  allRooms,
+  room,
+  query,
+  onRoom,
+  onQuery,
+  onItem,
+  searchInputRef,
+  scrollRef,
+}: {
+  items: Item[];
+  days: number;
+  allRooms: string[];
+  room: string;
+  query: string;
+  onRoom: (r: string) => void;
+  onQuery: (q: string) => void;
+  onItem: (i: Item) => void;
+  searchInputRef: RefObject<TextInput | null>;
+  scrollRef: RefObject<ScrollView | null>;
+}) {
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return items.filter(
+      (i) =>
+        (room === "全部" || i.room === room) &&
+        (!q ||
+          [i.name, i.room, i.place, i.barcode].some((v) =>
+            v.toLowerCase().includes(q),
+          )),
+    );
+  }, [items, room, query]);
+
+  return (
+    <ScrollView
+      ref={scrollRef}
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+      style={tabScrollStyle}
+      contentContainerStyle={tabScrollContent}
+    >
+      <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
+        <T size={27} w="900">
+          {titleMap.items}
+        </T>
+      </View>
+      <View style={{ gap: 16 }}>
+        <View
+          style={{
+            ...box,
+            ...row,
+            paddingHorizontal: 12,
+            gap: 8,
+            backgroundColor: C.white,
+          }}
+        >
+          <View style={{ flexShrink: 0 }}>
+            <Search size={17} color={C.muted} />
+          </View>
+          <TextInput
+            ref={searchInputRef}
+            accessibilityLabel="搜索物品或位置"
+            value={query}
+            onChangeText={onQuery}
+            placeholder="搜索物品、位置或条码"
+            placeholderTextColor={C.muted}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              color: C.ink,
+              fontFamily: font,
+              fontSize: 14,
+              paddingVertical: 13,
+            }}
+          />
+          {!!query && (
+            <Btn onPress={() => onQuery("")} label="清除搜索">
+              <X size={16} />
+            </Btn>
+          )}
+        </View>
+        <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+          {["全部", ...allRooms].map((r) => (
+            <Chip
+              key={r}
+              title={r}
+              active={room === r}
+              onPress={() => onRoom(r)}
+            />
+          ))}
+        </View>
+        <ItemList
+          items={filtered}
+          days={days}
+          onItem={onItem}
+          empty="没有找到匹配的物品"
+        />
+      </View>
+    </ScrollView>
+  );
+});
+const SpacesTab = memo(function SpacesTab({
+  allRooms,
+  items,
+  frame,
+  onOpenRoom,
+  scrollRef,
+}: {
+  allRooms: string[];
+  items: Item[];
+  frame: number;
+  onOpenRoom: (r: string) => void;
+  scrollRef: RefObject<ScrollView | null>;
+}) {
+  const grouped = useMemo(() => {
+    const map = new Map<string, { count: number; qty: number }>();
+    for (const item of items) {
+      const cur = map.get(item.room) || { count: 0, qty: 0 };
+      cur.count += 1;
+      cur.qty += item.quantity;
+      map.set(item.room, cur);
+    }
+    return map;
+  }, [items]);
+
+  return (
+    <ScrollView
+      ref={scrollRef}
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+      style={tabScrollStyle}
+      contentContainerStyle={tabScrollContent}
+    >
+      <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
+        <T size={27} w="900">
+          {titleMap.spaces}
+        </T>
+      </View>
+      <View style={{ gap: 12 }}>
+        {Array.from(
+          { length: Math.ceil(allRooms.length / 2) },
+          (_, rowIdx) => {
+            const pair = allRooms.slice(rowIdx * 2, rowIdx * 2 + 2);
+            return (
+              <View key={rowIdx} style={{ flexDirection: "row", gap: 12 }}>
+                {pair.map((r, offset) => {
+                  const i = rowIdx * 2 + offset,
+                    Icon = roomIcons[i] || Archive,
+                    stat = grouped.get(r) || { count: 0, qty: 0 };
+                  return (
+                    <Btn
+                      key={r}
+                      onPress={() => onOpenRoom(r)}
+                      style={{
+                        ...box,
+                        flex: 1,
+                        minWidth: 0,
+                        backgroundColor: [
+                          C.peach,
+                          C.blue,
+                          C.green,
+                          "#f2dcd1",
+                          "#eee4c7",
+                          "#e2e5d8",
+                        ][i % 6],
+                        padding: frame < 350 ? 12 : 15,
+                        gap: 9,
+                        borderBottomWidth: 3,
+                      }}
+                    >
+                      <View style={between}>
+                        <Icon size={28} color={C.ink} />
+                        <ChevronRight size={16} />
+                      </View>
+                      <T size={18} w="800">
+                        {r}
+                      </T>
+                      <T color={C.muted} size={12}>
+                        {stat.count} 种 · {stat.qty} 件物品
+                      </T>
+                    </Btn>
+                  );
+                })}
+                {pair.length === 1 && <View style={{ flex: 1 }} />}
+              </View>
+            );
+          },
+        )}
+      </View>
+    </ScrollView>
+  );
+});
 function itemsChanged(a: Item[], b: Item[]): boolean {
   if (a.length !== b.length) return true;
   const map = new Map(a.map((x) => [x.id, x]));
@@ -179,12 +384,13 @@ export default function App() {
     [initError, setInitError] = useState(""),
     [retry, setRetry] = useState(0);
   const [tab, tabTo] = useState<Tab>("home"),
+    [mainIndex, setMainIndex] = useState(0),
+    [shownAlerts, setShownAlerts] = useState(false),
     [modal, setModal] = useState<Modal>(null),
     [draft, setDraft] = useState<Item>(() => newItem()),
     [selected, select] = useState(""),
     [query, setQuery] = useState(""),
     [room, setRoom] = useState("全部"),
-    [focusSearch, focus] = useState(false),
     [alertType, setAlert] = useState("all"),
     [notice, toast] = useState(""),
     [barcode, setBarcode] = useState(""),
@@ -198,7 +404,14 @@ export default function App() {
     [availableUpdate, setAvailableUpdate] = useState<ReleaseInfo | null>(null),
     [shownModal, setShownModal] = useState<Modal>(null),
     [shownNotice, setShownNotice] = useState("");
-  const scroller = useRef<ScrollView>(null),
+  const pagerRef = useRef<TabPagerHandle>(null),
+    homeScrollRef = useRef<ScrollView>(null),
+    itemsScrollRef = useRef<ScrollView>(null),
+    spacesScrollRef = useRef<ScrollView>(null),
+    settingsScrollRef = useRef<ScrollView>(null),
+    alertsScrollRef = useRef<ScrollView>(null),
+    searchInputRef = useRef<TextInput>(null),
+    searchFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
     autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     autoCheckRanRef = useRef(false),
@@ -208,9 +421,10 @@ export default function App() {
     scanSession = useRef(0),
     scanBusyRef = useRef(false),
     closeRef = useRef<() => void>(() => {}),
-    goRef = useRef<(t: Tab, dirHint?: number) => void>(() => {});
-  const pageX = useRef(new Animated.Value(0)).current,
-    pageOpacity = useRef(new Animated.Value(1)).current,
+    goRef = useRef<
+      (t: Tab, opts?: { keepFilter?: boolean; focusSearch?: boolean }) => void
+    >(() => {});
+  const alertsX = useRef(new Animated.Value(0)).current,
     modalAnim = useRef(new Animated.Value(0)).current,
     sheetDragY = useRef(new Animated.Value(0)).current,
     toastAnim = useRef(new Animated.Value(0)).current;
@@ -218,6 +432,8 @@ export default function App() {
     settingsRef = useRef(s),
     readyRef = useRef(ready),
     tabRef = useRef(tab),
+    mainTabRef = useRef<MainTab>("home"),
+    shownAlertsRef = useRef(shownAlerts),
     modalRef = useRef(modal),
     noticeRef = useRef(notice),
     frameRef = useRef(frame),
@@ -228,10 +444,11 @@ export default function App() {
   settingsRef.current = s;
   readyRef.current = ready;
   tabRef.current = tab;
+  shownAlertsRef.current = shownAlerts;
   modalRef.current = modal;
   noticeRef.current = notice;
   frameRef.current = frame;
-  const [, setTimeTick] = useState(() => localDate() + ":" + dayPeriod());
+  const [timeTick, setTimeTick] = useState(() => localDate() + ":" + dayPeriod());
   async function runAutoSync(_mode: "pull" | "push") {
     const curS = settingsRef.current;
     if (!readyRef.current || !curS.autoSync || !hasSyncConfig(curS)) return;
@@ -310,13 +527,14 @@ export default function App() {
       clearTimeout(timer);
       if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
       if (toastTimer.current) clearTimeout(toastTimer.current);
+      if (searchFocusTimerRef.current) clearTimeout(searchFocusTimerRef.current);
     };
   }, []);
-  function message(msg: string) {
+  const message = useCallback((msg: string) => {
     toast(msg);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => toast(""), 3600);
-  }
+  }, []);
   useEffect(() => {
     let live = true;
     async function load() {
@@ -464,7 +682,34 @@ export default function App() {
       });
     }
   }, [notice]);
-  function close() {
+  useEffect(() => {
+    if (tab === "alerts") {
+      const wasHidden = !shownAlertsRef.current;
+      setShownAlerts(true);
+      if (wasHidden) {
+        alertsX.setValue(frameRef.current);
+      }
+      Animated.timing(alertsX, {
+        toValue: 0,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: Platform.OS !== "web",
+      }).start();
+    } else if (shownAlertsRef.current) {
+      // Slide out from current offset so swipe dismissal finishes smoothly without snapping back.
+      Animated.timing(alertsX, {
+        toValue: frameRef.current,
+        duration: 190,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: Platform.OS !== "web",
+      }).start(({ finished }) => {
+        if (finished && tabRef.current !== "alerts") {
+          setShownAlerts(false);
+        }
+      });
+    }
+  }, [tab]);
+  const close = useCallback(() => {
     aiSession.current++;
     scanSession.current++;
     scanBusyRef.current = false;
@@ -473,61 +718,83 @@ export default function App() {
     setModal(null);
     busy(false);
     aiError("");
-  }
-  function go(t: Tab, dirHint?: number) {
-    close();
-    const prev = tabRef.current;
-    if (prev !== t) {
-      let dir = dirHint ?? 0;
-      if (!dir) {
-        const i0 = mainTabs.indexOf(prev),
-          i1 = mainTabs.indexOf(t);
-        if (i0 !== -1 && i1 !== -1) dir = i1 > i0 ? 1 : -1;
-        else if (t === "alerts") dir = 1;
-        else dir = -1;
+  }, []);
+  const scrollTop = useCallback((t: MainTab, animated = false) => {
+    const map: Record<MainTab, RefObject<ScrollView | null>> = {
+      home: homeScrollRef,
+      items: itemsScrollRef,
+      spaces: spacesScrollRef,
+      settings: settingsScrollRef,
+    };
+    map[t].current?.scrollTo({ y: 0, animated });
+  }, []);
+  const go = useCallback(
+    (t: Tab, opts?: { keepFilter?: boolean; focusSearch?: boolean }) => {
+      close();
+      if (searchFocusTimerRef.current) {
+        clearTimeout(searchFocusTimerRef.current);
+        searchFocusTimerRef.current = null;
       }
-      pageX.setValue(dir * 26);
-      pageOpacity.setValue(0.35);
-      Animated.parallel([
-        Animated.timing(pageX, {
-          toValue: 0,
-          duration: 240,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: Platform.OS !== "web",
-        }),
-        Animated.timing(pageOpacity, {
-          toValue: 1,
-          duration: 200,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: Platform.OS !== "web",
-        }),
-      ]).start();
+      if (t !== "items" && Platform.OS !== "web") {
+        Keyboard.dismiss();
+      }
+      if (t === "alerts") {
+        tabRef.current = "alerts";
+        tabTo("alerts");
+        alertsScrollRef.current?.scrollTo({ y: 0, animated: false });
+        return;
+      }
+      const idx = mainTabs.indexOf(t);
+      if (idx === -1) return;
+      const wasAlerts = tabRef.current === "alerts";
+      if (!wasAlerts && tabRef.current === t && !opts?.focusSearch) {
+        scrollTop(t, true);
+      } else {
+        tabRef.current = t;
+        mainTabRef.current = t;
+        setMainIndex(idx);
+        tabTo(t);
+        if (wasAlerts) {
+          pagerRef.current?.setPageWithoutAnimation(idx);
+        } else {
+          pagerRef.current?.setPage(idx);
+        }
+      }
+      if (t === "items" && !opts?.keepFilter) {
+        setRoom("全部");
+        setQuery("");
+        scrollTop("items", false);
+      }
+      if (opts?.focusSearch) {
+        searchFocusTimerRef.current = setTimeout(() => {
+          searchFocusTimerRef.current = null;
+          searchInputRef.current?.focus();
+        }, 140);
+      }
+    },
+    [close, scrollTop],
+  );
+  const handlePageSelected = useCallback((index: number) => {
+    const next = mainTabs[index];
+    if (!next) return;
+    if (next !== "items" && Platform.OS !== "web") {
+      Keyboard.dismiss();
     }
-    tabTo(t);
-    focus(false);
-    scroller.current?.scrollTo({ y: 0, animated: false });
-    if (t === "items") {
-      setRoom("全部");
-      setQuery("");
-    }
-  }
+    mainTabRef.current = next;
+    setMainIndex(index);
+    if (tabRef.current === "alerts" || tabRef.current === next) return;
+    tabRef.current = next;
+    tabTo(next);
+  }, []);
   closeRef.current = close;
   goRef.current = go;
-  const resetSwipe = () => {
-    Animated.parallel([
-      Animated.spring(pageX, {
-        toValue: 0,
-        tension: 210,
-        friction: 24,
-        useNativeDriver: true,
-      }),
-      Animated.timing(pageOpacity, {
-        toValue: 1,
-        duration: 180,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
-    ]).start();
+  const resetAlertsSwipe = () => {
+    Animated.spring(alertsX, {
+      toValue: 0,
+      tension: 210,
+      friction: 24,
+      useNativeDriver: true,
+    }).start();
   };
   const resetSheet = () => {
     Animated.spring(sheetDragY, {
@@ -537,39 +804,27 @@ export default function App() {
       useNativeDriver: true,
     }).start();
   };
-  const nativeSwipe = useRef(
+  const alertsSwipe = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_e, g) =>
         !modalRef.current &&
-        Math.abs(g.dx) > 12 &&
-        Math.abs(g.dx) > Math.abs(g.dy) * 1.35,
+        tabRef.current === "alerts" &&
+        g.dx > 12 &&
+        g.dx > Math.abs(g.dy) * 1.35,
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_e, g) => {
-        const target = swipeTarget(tabRef.current, g.dx);
-        pageX.setValue(
-          target
-            ? g.dx * 0.55
-            : Math.sign(g.dx) * Math.min(36, Math.abs(g.dx) * 0.22),
-        );
-        pageOpacity.setValue(
-          target
-            ? Math.max(0.72, 1 - Math.abs(g.dx) / (frameRef.current * 1.8))
-            : 1,
-        );
+        alertsX.setValue(Math.max(0, g.dx));
       },
       onPanResponderRelease: (_e, g) => {
-        const target = swipeTarget(tabRef.current, g.dx);
-        const thresh = Math.min(72, frameRef.current * 0.2);
-        const fastFlick =
-          g.dx * g.vx > 0 && Math.abs(g.dx) > 24 && Math.abs(g.vx) > 0.35;
-        if (target && (Math.abs(g.dx) >= thresh || fastFlick)) {
-          goRef.current(target, g.dx < 0 ? 1 : -1);
+        const thresh = Math.min(84, frameRef.current * 0.25);
+        if (g.dx >= thresh || (g.dx > 24 && g.vx > 0.4)) {
+          goRef.current(mainTabRef.current);
         } else {
-          resetSwipe();
+          resetAlertsSwipe();
         }
       },
       onPanResponderTerminate: () => {
-        resetSwipe();
+        resetAlertsSwipe();
       },
     }),
   ).current;
@@ -601,6 +856,10 @@ export default function App() {
         close();
         return true;
       }
+      if (tab === "alerts") {
+        go(mainTabRef.current);
+        return true;
+      }
       if (tab !== "home") {
         go("home");
         return true;
@@ -616,32 +875,49 @@ export default function App() {
     }
     const sub = BackHandler.addEventListener("hardwareBackPress", back);
     return () => sub.remove();
-  }, [modal, tab]);
-  const liveItems = items
-      .filter((i) => !i.deleted)
-      .sort((a, b) => b.updated - a.updated),
-    current = items.find((i) => i.id === selected);
-  const expiry = liveItems
-      .filter((i) => dueSoon(i, s.days))
-      .sort((a, b) => a.expiry.localeCompare(b.expiry)),
-    low = liveItems.filter(needsStock);
-  const configuredRooms = Object.keys(s.spacePlaces);
+  }, [modal, tab, close, go]);
+  const liveItems = useMemo(
+      () => items.filter((i) => !i.deleted).sort((a, b) => b.updated - a.updated),
+      [items],
+    ),
+    current = useMemo(
+      () => items.find((i) => i.id === selected),
+      [items, selected],
+    );
+  const expiry = useMemo(
+      () =>
+        liveItems
+          .filter((i) => dueSoon(i, s.days))
+          .sort((a, b) => a.expiry.localeCompare(b.expiry)),
+      [liveItems, s.days],
+    ),
+    low = useMemo(() => liveItems.filter(needsStock), [liveItems]);
+  const configuredRooms = useMemo(
+    () => Object.keys(s.spacePlaces),
+    [s.spacePlaces],
+  );
   const defaultRoom = configuredRooms[0] || "厨房";
-  const allRooms = [
-    ...new Set([...configuredRooms, ...liveItems.map((i) => i.room)]),
-  ];
-  const roomCounts = liveItems.reduce<Record<string, number>>((acc, item) => {
-    acc[item.room] = (acc[item.room] || 0) + 1;
-    return acc;
-  }, {});
+  const allRooms = useMemo(
+    () => [...new Set([...configuredRooms, ...liveItems.map((i) => i.room)])],
+    [configuredRooms, liveItems],
+  );
+  const roomCounts = useMemo(
+    () =>
+      liveItems.reduce<Record<string, number>>((acc, item) => {
+        acc[item.room] = (acc[item.room] || 0) + 1;
+        return acc;
+      }, {}),
+    [liveItems],
+  );
+  const period = useMemo(() => dayPeriod(), [timeTick]);
   function save(item: Item) {
     setItems((prev) => [...prev.filter((i) => i.id !== item.id), item]);
     scheduleAutoPush();
   }
-  function detail(item: Item) {
+  const detail = useCallback((item: Item) => {
     select(item.id);
     setModal("detail");
-  }
+  }, []);
   function action(type: Action) {
     if (type === "edit") {
       setDraft(newItem(defaultRoom));
@@ -718,10 +994,39 @@ export default function App() {
       }
     }
   }
-  function alertPage(f: string) {
-    go("alerts");
-    setAlert(f);
-  }
+  const alertPage = useCallback(
+    (f: string) => {
+      go("alerts");
+      setAlert(f);
+    },
+    [go],
+  );
+  const goHome = useCallback(() => go("home"), [go]);
+  const goItems = useCallback(() => go("items"), [go]);
+  const goSpaces = useCallback(() => go("spaces"), [go]);
+  const openRoomItems = useCallback(
+    (r: string) => {
+      setRoom(r);
+      setQuery("");
+      scrollTop("items", false);
+      go("items", { keepFilter: true });
+    },
+    [go, scrollTop],
+  );
+  const toggleNotify = useCallback(async () => {
+    const curS = settingsRef.current;
+    if (curS.notify) {
+      setS((prev) => ({ ...prev, notify: false }));
+      return;
+    }
+    try {
+      await askNotifications();
+      setS((prev) => ({ ...prev, notify: true }));
+      message("已开启本地通知");
+    } catch (e) {
+      message(e instanceof Error ? e.message : "无法启用通知");
+    }
+  }, [message]);
   async function choosePhoto(camera: boolean) {
     const token = aiSession.current;
     try {
@@ -756,13 +1061,14 @@ export default function App() {
       if (token === aiSession.current) busy(false);
     }
   }
-  function openConfig(
-    m: "configAI" | "sync" | "days" | "spaces" | "barcode" | "update",
-  ) {
-    backAI(false);
-    backScan(false);
-    setModal(m);
-  }
+  const openConfig = useCallback(
+    (m: "configAI" | "sync" | "days" | "spaces" | "barcode" | "update") => {
+      backAI(false);
+      backScan(false);
+      setModal(m);
+    },
+    [],
+  );
   const navs = [
     { id: "home", label: "总览", icon: House },
     { id: "items", label: "物品", icon: Boxes },
@@ -805,7 +1111,7 @@ export default function App() {
       >
         <Btn
           label="屋簿首页"
-          onPress={() => go("home")}
+          onPress={goHome}
           style={[row, { gap: 9 }]}
         >
           <BrandMark />
@@ -827,10 +1133,7 @@ export default function App() {
         <View style={[row, { gap: 8 }]}>
           <Circle
             label="搜索物品"
-            onPress={() => {
-              go("items");
-              focus(true);
-            }}
+            onPress={() => go("items", { focusSearch: true })}
           >
             <Search size={18} color={C.ink} />
           </Circle>
@@ -877,238 +1180,146 @@ export default function App() {
           )}
         </View>
       ) : (
-        <View
-          {...(Platform.OS !== "web" ? nativeSwipe.panHandlers : {})}
-          style={{
-            flex: 1,
-            overflow: "hidden",
-          }}
-        >
-          <Animated.View
-            style={{
-              flex: 1,
-              opacity: pageOpacity,
-              transform: [{ translateX: pageX }],
-            }}
+        <View style={{ flex: 1, overflow: "hidden" }}>
+          <TabPager
+            ref={pagerRef}
+            page={mainIndex}
+            scrollEnabled={!modal && tab !== "alerts"}
+            onPageSelected={handlePageSelected}
           >
             <ScrollView
-              ref={scroller}
+              ref={homeScrollRef}
+              nestedScrollEnabled
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
-              style={{ flex: 1 }}
-              contentContainerStyle={{
-                paddingHorizontal: 20,
-                paddingTop: 3,
-                paddingBottom: 22,
-              }}
+              style={tabScrollStyle}
+              contentContainerStyle={tabScrollContent}
             >
-          {tab !== "home" && (
-            <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
-              <T size={27} w="900">
-                {titleMap[tab]}
-              </T>
-              {tab === "alerts" && (
-                <Circle label="返回首页" onPress={() => go("home")}>
-                  <ArrowLeft size={17} />
-                </Circle>
-              )}
-            </View>
-          )}
-          {tab === "home" && (
-            <Home
+              <Home
+                items={liveItems}
+                days={s.days}
+                width={frame}
+                period={period}
+                onAlert={alertPage}
+                onItem={detail}
+                allItems={goItems}
+                allRooms={goSpaces}
+              />
+            </ScrollView>
+            <ItemsTab
               items={liveItems}
               days={s.days}
-              width={frame}
-              period={dayPeriod()}
-              onAlert={alertPage}
+              allRooms={allRooms}
+              room={room}
+              query={query}
+              onRoom={setRoom}
+              onQuery={setQuery}
               onItem={detail}
-              allItems={() => go("items")}
-              allRooms={() => go("spaces")}
+              searchInputRef={searchInputRef}
+              scrollRef={itemsScrollRef}
             />
-          )}
-          {tab === "items" && (
-            <View style={{ gap: 16 }}>
-              <View
-                style={{
-                  ...box,
-                  ...row,
-                  paddingHorizontal: 12,
-                  gap: 8,
-                  backgroundColor: C.white,
-                }}
-              >
-                <View style={{ flexShrink: 0 }}>
-                  <Search size={17} color={C.muted} />
-                </View>
-                <TextInput
-                  accessibilityLabel="搜索物品或位置"
-                  autoFocus={focusSearch}
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder="搜索物品、位置或条码"
-                  placeholderTextColor={C.muted}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    color: C.ink,
-                    fontFamily: font,
-                    fontSize: 14,
-                    paddingVertical: 13,
-                  }}
-                />
-                {!!query && (
-                  <Btn onPress={() => setQuery("")} label="清除搜索">
-                    <X size={16} />
-                  </Btn>
-                )}
+            <SpacesTab
+              allRooms={allRooms}
+              items={liveItems}
+              frame={frame}
+              onOpenRoom={openRoomItems}
+              scrollRef={spacesScrollRef}
+            />
+            <ScrollView
+              ref={settingsScrollRef}
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              style={tabScrollStyle}
+              contentContainerStyle={tabScrollContent}
+            >
+              <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
+                <T size={27} w="900">
+                  {titleMap.settings}
+                </T>
               </View>
-              <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-                {["全部", ...allRooms].map((r) => (
-                  <Chip
-                    key={r}
-                    title={r}
-                    active={room === r}
-                    onPress={() => setRoom(r)}
-                  />
-                ))}
-              </View>
-              <ItemList
-                items={liveItems.filter(
-                  (i) =>
-                    (room === "全部" || i.room === room) &&
-                    [i.name, i.room, i.place, i.barcode].some((v) =>
-                      v.toLowerCase().includes(query.trim().toLowerCase()),
-                    ),
-                )}
-                days={s.days}
-                onItem={detail}
-                empty="没有找到匹配的物品"
+              <SettingsPage
+                s={s}
+                count={liveItems.length}
+                open={openConfig}
+                availableUpdate={availableUpdate}
+                toggle={toggleNotify}
               />
-            </View>
-          )}
-          {tab === "spaces" && (
-            <View style={{ gap: 12 }}>
-              {Array.from(
-                { length: Math.ceil(allRooms.length / 2) },
-                (_, rowIdx) => {
-                  const pair = allRooms.slice(rowIdx * 2, rowIdx * 2 + 2);
-                  return (
-                    <View
-                      key={rowIdx}
-                      style={{ flexDirection: "row", gap: 12 }}
-                    >
-                      {pair.map((r, offset) => {
-                        const i = rowIdx * 2 + offset,
-                          Icon = roomIcons[i] || Archive,
-                          arr = liveItems.filter((x) => x.room === r);
-                        return (
-                          <Btn
-                            key={r}
-                            onPress={() => {
-                              go("items");
-                              setRoom(r);
-                            }}
-                            style={{
-                              ...box,
-                              flex: 1,
-                              minWidth: 0,
-                              backgroundColor: [
-                                C.peach,
-                                C.blue,
-                                C.green,
-                                "#f2dcd1",
-                                "#eee4c7",
-                                "#e2e5d8",
-                              ][i % 6],
-                              padding: frame < 350 ? 12 : 15,
-                              gap: 9,
-                              borderBottomWidth: 3,
-                            }}
-                          >
-                            <View style={between}>
-                              <Icon size={28} color={C.ink} />
-                              <ChevronRight size={16} />
-                            </View>
-                            <T size={18} w="800">
-                              {r}
-                            </T>
-                            <T color={C.muted} size={12}>
-                              {arr.length} 种 ·{" "}
-                              {arr.reduce((a, v) => a + v.quantity, 0)} 件物品
-                            </T>
-                          </Btn>
-                        );
-                      })}
-                      {pair.length === 1 && <View style={{ flex: 1 }} />}
-                    </View>
-                  );
-                },
-              )}
-            </View>
-          )}
-          {tab === "alerts" && (
-            <View style={{ gap: 18 }}>
-              <View style={[row, { gap: 7 }]}>
-                {[
-                  ["all", "全部"],
-                  ["expiry", "即将到期"],
-                  ["stock", "需要补货"],
-                ].map(([id, label]) => (
-                  <Chip
-                    key={id}
-                    title={label}
-                    active={alertType === id}
-                    onPress={() => setAlert(id)}
-                  />
-                ))}
-              </View>
-              {alertType !== "stock" && (
-                <View>
-                  <H title={"即将到期 · " + expiry.length} />
-                  <ItemList
-                    items={expiry}
-                    days={s.days}
-                    onItem={detail}
-                    empty={"未来 " + s.days + " 天没有到期物品"}
-                  />
-                </View>
-              )}
-              {alertType !== "expiry" && (
-                <View>
-                  <H title={"需要补货 · " + low.length} />
-                  <ItemList
-                    items={low}
-                    days={s.days}
-                    onItem={detail}
-                    empty="所有物品的库存都高于补货线"
-                  />
-                </View>
-              )}
-            </View>
-          )}
-          {tab === "settings" && (
-            <SettingsPage
-              s={s}
-              count={liveItems.length}
-              open={openConfig}
-              availableUpdate={availableUpdate}
-              toggle={async () => {
-                if (s.notify) {
-                  setS({ ...s, notify: false });
-                  return;
-                }
-                try {
-                  await askNotifications();
-                  setS({ ...s, notify: true });
-                  message("已开启本地通知");
-                } catch (e) {
-                  message(e instanceof Error ? e.message : "无法启用通知");
-                }
+            </ScrollView>
+          </TabPager>
+          {shownAlerts && (
+            <Animated.View
+              {...(Platform.OS !== "web" ? alertsSwipe.panHandlers : {})}
+              pointerEvents={tab === "alerts" ? "auto" : "none"}
+              style={{
+                position: "absolute",
+                inset: 0,
+                backgroundColor: C.paper,
+                transform: [{ translateX: alertsX }],
               }}
-            />
+            >
+              <ScrollView
+                ref={alertsScrollRef}
+                nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+                style={tabScrollStyle}
+                contentContainerStyle={tabScrollContent}
+              >
+                <View
+                  style={[between, { marginVertical: 12, marginBottom: 20 }]}
+                >
+                  <T size={27} w="900">
+                    {titleMap.alerts}
+                  </T>
+                  <Circle
+                    label="返回首页"
+                    onPress={() => go(mainTabRef.current)}
+                  >
+                    <ArrowLeft size={17} />
+                  </Circle>
+                </View>
+                <View style={{ gap: 18 }}>
+                  <View style={[row, { gap: 7 }]}>
+                    {[
+                      ["all", "全部"],
+                      ["expiry", "即将到期"],
+                      ["stock", "需要补货"],
+                    ].map(([id, label]) => (
+                      <Chip
+                        key={id}
+                        title={label}
+                        active={alertType === id}
+                        onPress={() => setAlert(id)}
+                      />
+                    ))}
+                  </View>
+                  {alertType !== "stock" && (
+                    <View>
+                      <H title={"即将到期 · " + expiry.length} />
+                      <ItemList
+                        items={expiry}
+                        days={s.days}
+                        onItem={detail}
+                        empty={"未来 " + s.days + " 天没有到期物品"}
+                      />
+                    </View>
+                  )}
+                  {alertType !== "expiry" && (
+                    <View>
+                      <H title={"需要补货 · " + low.length} />
+                      <ItemList
+                        items={low}
+                        days={s.days}
+                        onItem={detail}
+                        empty="所有物品的库存都高于补货线"
+                      />
+                    </View>
+                  )}
+                </View>
+              </ScrollView>
+            </Animated.View>
           )}
-        </ScrollView>
-          </Animated.View>
         </View>
       )}
       <View
