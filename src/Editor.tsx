@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -49,6 +49,7 @@ import {
   isValidIconId,
 } from "./icons";
 import { pickItemImage } from "./device";
+import { useKeyboardInputFocus } from "./KeyboardAvoid";
 export function Editor({
   item,
   availableRooms,
@@ -72,6 +73,8 @@ export function Editor({
     [searchResults, setSearchResults] = useState<string[]>([]),
     [searchErr, setSearchErr] = useState(""),
     [imgError, setImgError] = useState("");
+  const iconInputRef = useRef<TextInput>(null);
+  const onIconFocus = useKeyboardInputFocus(iconInputRef);
   const change = (k: keyof Item, val: string) =>
     set((a) => ({ ...a, [k]: val }));
 
@@ -285,6 +288,8 @@ export function Editor({
                 <Search size={15} color={C.muted} />
               </View>
               <TextInput
+                ref={iconInputRef}
+                onFocus={onIconFocus}
                 accessibilityLabel="搜索线上图标"
                 value={iconQuery}
                 onChangeText={setIconQuery}

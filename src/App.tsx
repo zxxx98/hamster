@@ -19,7 +19,6 @@ import {
   Image,
   ActivityIndicator,
   Keyboard,
-  KeyboardAvoidingView,
   TextStyle,
   Animated,
   Easing,
@@ -99,6 +98,7 @@ import {
   askNotifications,
   schedule,
 } from "./device";
+import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
 import { syncItems, identify } from "./sync";
 import { lookupBarcode } from "./barcode";
 import {
@@ -403,6 +403,7 @@ export default function App() {
     [returnScan, backScan] = useState(false),
     [availableUpdate, setAvailableUpdate] = useState<ReleaseInfo | null>(null),
     [shownModal, setShownModal] = useState<Modal>(null),
+    [modalKbInset, setModalKbInset] = useState(0),
     [shownNotice, setShownNotice] = useState("");
   const pagerRef = useRef<TabPagerHandle>(null),
     homeScrollRef = useRef<ScrollView>(null),
@@ -425,6 +426,7 @@ export default function App() {
       (t: Tab, opts?: { keepFilter?: boolean; focusSearch?: boolean }) => void
     >(() => {});
   const alertsX = useRef(new Animated.Value(0)).current,
+    pagerOpacity = useRef(new Animated.Value(1)).current,
     modalAnim = useRef(new Animated.Value(0)).current,
     sheetDragY = useRef(new Animated.Value(0)).current,
     toastAnim = useRef(new Animated.Value(0)).current;
@@ -656,6 +658,7 @@ export default function App() {
       }).start(({ finished }) => {
         if (finished && !modalRef.current) {
           setShownModal(null);
+          setModalKbInset(0);
           sheetDragY.setValue(0);
         }
       });
@@ -715,6 +718,8 @@ export default function App() {
     scanBusyRef.current = false;
     setScanBusy(false);
     void cancelActiveDownload();
+    if (Platform.OS !== "web") Keyboard.dismiss();
+    setModalKbInset(0);
     setModal(null);
     busy(false);
     aiError("");
@@ -746,18 +751,25 @@ export default function App() {
       }
       const idx = mainTabs.indexOf(t);
       if (idx === -1) return;
-      const wasAlerts = tabRef.current === "alerts";
-      if (!wasAlerts && tabRef.current === t && !opts?.focusSearch) {
+      const prevTab = tabRef.current;
+      const wasAlerts = prevTab === "alerts";
+      if (!wasAlerts && prevTab === t && !opts?.focusSearch) {
         scrollTop(t, true);
       } else {
         tabRef.current = t;
         mainTabRef.current = t;
         setMainIndex(idx);
         tabTo(t);
-        if (wasAlerts) {
-          pagerRef.current?.setPageWithoutAnimation(idx);
-        } else {
-          pagerRef.current?.setPage(idx);
+        pagerRef.current?.setPageWithoutAnimation(idx);
+        if (!wasAlerts && prevTab !== t) {
+          pagerOpacity.stopAnimation();
+          pagerOpacity.setValue(0.84);
+          Animated.timing(pagerOpacity, {
+            toValue: 1,
+            duration: 120,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: Platform.OS !== "web",
+          }).start();
         }
       }
       if (t === "items" && !opts?.keepFilter) {
@@ -769,7 +781,7 @@ export default function App() {
         searchFocusTimerRef.current = setTimeout(() => {
           searchFocusTimerRef.current = null;
           searchInputRef.current?.focus();
-        }, 140);
+        }, 60);
       }
     },
     [close, scrollTop],
@@ -1181,12 +1193,13 @@ export default function App() {
         </View>
       ) : (
         <View style={{ flex: 1, overflow: "hidden" }}>
-          <TabPager
-            ref={pagerRef}
-            page={mainIndex}
-            scrollEnabled={!modal && tab !== "alerts"}
-            onPageSelected={handlePageSelected}
-          >
+          <Animated.View style={{ flex: 1, opacity: pagerOpacity }}>
+            <TabPager
+              ref={pagerRef}
+              page={mainIndex}
+              scrollEnabled={!modal && tab !== "alerts"}
+              onPageSelected={handlePageSelected}
+            >
             <ScrollView
               ref={homeScrollRef}
               nestedScrollEnabled
@@ -1247,6 +1260,7 @@ export default function App() {
               />
             </ScrollView>
           </TabPager>
+          </Animated.View>
           {shownAlerts && (
             <Animated.View
               {...(Platform.OS !== "web" ? alertsSwipe.panHandlers : {})}
@@ -1408,10 +1422,7 @@ export default function App() {
             opacity: modalAnim,
           }}
         >
-          <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
-            style={{ flex: 1 }}
-          >
+          <KeyboardLift style={{ flex: 1 }}>
             <Scanner
               onCode={(code) => void onCode(code)}
               onClose={close}
@@ -1437,38 +1448,40 @@ export default function App() {
               }}
               desktop={desktop}
             />
-          </KeyboardAvoidingView>
+          </KeyboardLift>
         </Animated.View>
       )}
       {!!shownModal && shownModal !== "scan" && (
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        <KeyboardLift
           pointerEvents={modal ? "auto" : "none"}
+          onKeyboardChange={setModalKbInset}
           style={{
             position: "absolute",
             inset: 0,
             zIndex: 10,
-            justifyContent: "flex-end",
           }}
+          contentStyle={{ justifyContent: "flex-end" }}
+          backdrop={
+            <Animated.View
+              style={{
+                position: "absolute",
+                inset: 0,
+                backgroundColor: "rgba(30,34,27,.4)",
+                opacity: modalAnim,
+              }}
+            >
+              <Pressable
+                accessibilityLabel="关闭弹层"
+                onPress={close}
+                style={{ flex: 1 }}
+              />
+            </Animated.View>
+          }
         >
-          <Animated.View
-            style={{
-              position: "absolute",
-              inset: 0,
-              backgroundColor: "rgba(30,34,27,.4)",
-              opacity: modalAnim,
-            }}
-          >
-            <Pressable
-              accessibilityLabel="关闭弹层"
-              onPress={close}
-              style={{ flex: 1 }}
-            />
-          </Animated.View>
           <Animated.View
             accessibilityViewIsModal
             style={{
-              maxHeight: "90%",
+              maxHeight: modalKbInset > 0 ? "96%" : "90%",
               backgroundColor: C.paper,
               borderTopLeftRadius: 23,
               borderTopRightRadius: 23,
@@ -1518,13 +1531,15 @@ export default function App() {
                 </Circle>
               </View>
             </View>
-            <ScrollView
+            <KeyboardAwareScrollView
               key={shownModal}
+              keyboardInset={modalKbInset}
+              extraScrollSpace={28}
               keyboardShouldPersistTaps="handled"
               style={{ flexGrow: 0, flexShrink: 1 }}
               contentContainerStyle={{
                 paddingHorizontal: 20,
-                paddingBottom: 18,
+                paddingBottom: 24,
               }}
             >
               {shownModal === "add" && <QuickActions onAction={action} />}
@@ -1754,9 +1769,9 @@ export default function App() {
                   onNotice={message}
                 />
               )}
-            </ScrollView>
+            </KeyboardAwareScrollView>
           </Animated.View>
-        </KeyboardAvoidingView>
+        </KeyboardLift>
       )}
       {!!shownNotice && (
         <Animated.View

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import {
   Text,
   View,
@@ -10,6 +10,7 @@ import {
   ViewStyle,
 } from "react-native";
 import { ChevronRight } from "lucide-react-native";
+import { useKeyboardInputFocus } from "./KeyboardAvoid";
 export const C = {
   ink: "#292d28",
   paper: "#faf9f4",
@@ -194,12 +195,16 @@ export function Field({
   numeric?: boolean;
   flex?: boolean;
 }) {
+  const inputRef = useRef<TextInput>(null);
+  const onFocus = useKeyboardInputFocus(inputRef);
   return (
     <View style={[{ gap: 8 }, flex ? { flex: 1, minWidth: 0 } : { width: "100%" }]}>
       <T size={13} w="700">
         {label}
       </T>
       <TextInput
+        ref={inputRef}
+        onFocus={onFocus}
         accessibilityLabel={label}
         placeholder={placeholder}
         placeholderTextColor="#93958b"
