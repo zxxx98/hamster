@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Pressable, View, Switch } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, Switch, View } from "react-native";
 import {
   Bell,
   RefreshCw,
@@ -13,6 +13,7 @@ import {
   Pencil,
   Check,
   ScanBarcode,
+  Download,
 } from "lucide-react-native";
 import { C, T, Btn, Field, Primary, Chip, row, between, box, ss } from "./ui";
 import {
@@ -23,16 +24,96 @@ import {
   hasSyncConfig,
   sanitizeBarcodeSettings,
   sanitizeSyncSettings,
+  sanitizeUpdateSettings,
 } from "./model";
 import { lookupBarcode } from "./barcode";
+import {
+  CURRENT_VERSION,
+  DownloadProgress,
+  ReleaseInfo,
+  UpdateCanceledError,
+  cancelActiveDownload,
+  checkForUpdate,
+  downloadAndInstallApk,
+  formatBytes,
+  reinstallDownloadedApk,
+} from "./updater";
 type Props = {
   s: Settings;
-  open: (f: "sync" | "configAI" | "days" | "spaces" | "barcode") => void;
+  open: (
+    f: "sync" | "configAI" | "days" | "spaces" | "barcode" | "update",
+  ) => void;
   toggle: () => void;
   count: number;
+  availableUpdate?: ReleaseInfo | null;
 };
-export function SettingsPage({ s, open, toggle, count }: Props) {
+export function SettingsPage({
+  s,
+  open,
+  toggle,
+  count,
+  availableUpdate,
+}: Props) {
   const spaceNames = Object.keys(s.spacePlaces);
+  const rows: {
+    icon: typeof MapPin;
+    label: string;
+    sub: string;
+    fn: () => void;
+    sw?: boolean;
+    badge?: boolean;
+  }[] = [
+    {
+      icon: MapPin,
+      label: "空间与位置",
+      sub: `${spaceNames.length} 个空间 · ${Object.values(s.spacePlaces).reduce((sum, list) => sum + list.length, 0)} 个常用位置`,
+      fn: () => open("spaces"),
+    },
+    {
+      icon: Bell,
+      label: "本地通知",
+      sub: "由系统发送，到期与补货时提醒",
+      fn: toggle,
+      sw: true,
+    },
+    {
+      icon: Clock3,
+      label: "到期提醒时间",
+      sub: "提前 " + s.days + " 天提醒",
+      fn: () => open("days"),
+    },
+    {
+      icon: RefreshCw,
+      label: "远端同步",
+      sub: hasSyncConfig(s)
+        ? `${s.syncType} · ${s.autoSync ? "已开启自动同步" : "手动同步"}${s.lastSync ? " · " + s.lastSync : ""}`
+        : "WebDAV 或 Cloudflare R2",
+      fn: () => open("sync"),
+    },
+    {
+      icon: ScanBarcode,
+      label: "商品条码库",
+      sub: hasDomesticBarcodeConfig(s)
+        ? `${barcodeProviderLabel[s.barcodeProvider]} · 未命中回退开源库`
+        : "开源商品库（免配置）· 可配国内 69 码",
+      fn: () => open("barcode"),
+    },
+    {
+      icon: Sparkles,
+      label: "AI 识别服务",
+      sub: s.aiKey ? s.model : "配置视觉模型与密钥",
+      fn: () => open("configAI"),
+    },
+    {
+      icon: Download,
+      label: "检查更新",
+      sub: availableUpdate?.hasUpdate
+        ? `发现新版本 v${availableUpdate.latestVersion}`
+        : `当前版本 v${CURRENT_VERSION}`,
+      badge: Boolean(availableUpdate?.hasUpdate),
+      fn: () => open("update"),
+    },
+  ];
   const placeTotal = Object.values(s.spacePlaces).reduce(
     (sum, list) => sum + list.length,
     0,
@@ -61,49 +142,7 @@ export function SettingsPage({ s, open, toggle, count }: Props) {
         </View>
       </View>
       <View style={{ ...ss.card, paddingHorizontal: 15 }}>
-        {[
-          {
-            icon: MapPin,
-            label: "空间与位置",
-            sub: `${spaceNames.length} 个空间 · ${placeTotal} 个常用位置`,
-            fn: () => open("spaces"),
-          },
-          {
-            icon: Bell,
-            label: "本地通知",
-            sub: "由系统发送，到期与补货时提醒",
-            fn: toggle,
-            sw: true,
-          },
-          {
-            icon: Clock3,
-            label: "到期提醒时间",
-            sub: "提前 " + s.days + " 天提醒",
-            fn: () => open("days"),
-          },
-          {
-            icon: RefreshCw,
-            label: "远端同步",
-            sub: hasSyncConfig(s)
-              ? `${s.syncType} · ${s.autoSync ? "已开启自动同步" : "手动同步"}${s.lastSync ? " · " + s.lastSync : ""}`
-              : "WebDAV 或 Cloudflare R2",
-            fn: () => open("sync"),
-          },
-          {
-            icon: ScanBarcode,
-            label: "商品条码库",
-            sub: hasDomesticBarcodeConfig(s)
-              ? `${barcodeProviderLabel[s.barcodeProvider]} · 未命中回退开源库`
-              : "开源商品库（免配置）· 可配国内 69 码",
-            fn: () => open("barcode"),
-          },
-          {
-            icon: Sparkles,
-            label: "AI 识别服务",
-            sub: s.aiKey ? s.model : "配置视觉模型与密钥",
-            fn: () => open("configAI"),
-          },
-        ].map((e, i) => (
+        {rows.map((e, i) => (
           <Btn
             key={e.label}
             onPress={e.fn}
@@ -135,7 +174,17 @@ export function SettingsPage({ s, open, toggle, count }: Props) {
                 />
               </View>
             ) : (
-              <View style={{ flexShrink: 0 }}>
+              <View style={[row, { flexShrink: 0, gap: 8 }]}>
+                {e.badge && (
+                  <View
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: "#d57557",
+                    }}
+                  />
+                )}
                 <ChevronRight size={16} color={C.muted} />
               </View>
             )}
@@ -879,6 +928,395 @@ export function BarcodeConfig({
       >
         <T size={13} color={C.muted}>
           {testing ? "正在测试查询…" : "测试查询（农夫山泉 6921168593910）"}
+        </T>
+      </Btn>
+    </View>
+  );
+}
+
+type UpdateModalProps = {
+  s: Settings;
+  initialInfo: ReleaseInfo | null;
+  onChecked: (info: ReleaseInfo) => void;
+  onUpdateSettings: (next: Settings) => void;
+  onNotice: (msg: string) => void;
+};
+
+export function UpdateModal({
+  s,
+  initialInfo,
+  onChecked,
+  onUpdateSettings,
+  onNotice,
+}: UpdateModalProps) {
+  const [info, setInfo] = useState<ReleaseInfo | null>(initialInfo);
+  const [checking, setChecking] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const [downloadedUri, setDownloadedUri] = useState("");
+  const [error, setError] = useState("");
+  const [mirrorInput, setMirrorInput] = useState(s.updateMirror);
+  const [mirrorError, setMirrorError] = useState("");
+  const aliveRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    if (!initialInfo) {
+      void runCheck();
+    }
+    return () => {
+      aliveRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  async function runCheck() {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setChecking(true);
+    setError("");
+    try {
+      const next = await checkForUpdate(ac.signal);
+      if (!aliveRef.current) return;
+      setInfo(next);
+      onChecked(next);
+      if (next.latestVersion !== info?.latestVersion) {
+        setDownloadedUri("");
+      }
+    } catch (e) {
+      if (!aliveRef.current) return;
+      if (ac.signal.aborted) return;
+      setError(e instanceof Error ? e.message : "检查更新失败，请检查网络连接");
+    } finally {
+      if (aliveRef.current && abortRef.current === ac) {
+        setChecking(false);
+      }
+    }
+  }
+
+  async function startDownload() {
+    if (!info || !info.hasUpdate || downloading) return;
+    const trimmed = mirrorInput.trim();
+    if (trimmed && !trimmed.startsWith("https://")) {
+      setMirrorError("加速地址需以 https:// 开头，留空则直连 GitHub");
+      return;
+    }
+    setMirrorError("");
+    setError("");
+    setDownloading(true);
+    setDownloadedUri("");
+    setProgress({ received: 0, total: info.apkSize, ratio: 0 });
+    try {
+      const res = await downloadAndInstallApk(info, trimmed, (p) => {
+        if (aliveRef.current) setProgress(p);
+      });
+      if (!aliveRef.current) return;
+      setDownloadedUri(res.fileUri);
+      onNotice("已调起系统安装程序");
+    } catch (e) {
+      if (!aliveRef.current) return;
+      if (e instanceof UpdateCanceledError) {
+        setProgress(null);
+        return;
+      }
+      setError(e instanceof Error ? e.message : "下载安装包失败，请重试");
+    } finally {
+      if (aliveRef.current) setDownloading(false);
+    }
+  }
+
+  async function cancelDownload() {
+    await cancelActiveDownload();
+    if (!aliveRef.current) return;
+    setDownloading(false);
+    setProgress(null);
+    onNotice("已取消下载更新");
+  }
+
+  async function triggerReinstall() {
+    if (!downloadedUri) return;
+    setError("");
+    try {
+      await reinstallDownloadedApk(downloadedUri);
+    } catch (e) {
+      if (!aliveRef.current) return;
+      setError(e instanceof Error ? e.message : "调起安装器失败，请重试");
+    }
+  }
+
+  function ignoreVersion() {
+    if (!info) return;
+    onUpdateSettings({ ...s, skippedVersion: info.latestVersion });
+    onNotice(`已忽略 v${info.latestVersion} 提醒`);
+  }
+
+  function saveMirror() {
+    const trimmed = mirrorInput.trim();
+    if (trimmed && !trimmed.startsWith("https://")) {
+      setMirrorError("加速地址需以 https:// 开头，留空则直连 GitHub");
+      return;
+    }
+    setMirrorError("");
+    const next = sanitizeUpdateSettings({ ...s, updateMirror: trimmed });
+    setMirrorInput(next.updateMirror);
+    onUpdateSettings(next);
+    onNotice(trimmed ? "下载加速地址已保存" : "已恢复默认直连下载");
+  }
+
+  const pct = progress ? Math.round(progress.ratio * 100) : 0;
+
+  return (
+    <View style={{ gap: 14 }}>
+      <View
+        style={{
+          ...box,
+          backgroundColor: info?.hasUpdate ? "#ebf3e8" : "#f3f1e7",
+          borderColor: info?.hasUpdate ? "#9ab59a" : "#dedbc9",
+          padding: 15,
+          gap: 6,
+        }}
+      >
+        {checking && !info ? (
+          <View style={[row, { gap: 10 }]}>
+            <ActivityIndicator size="small" color={C.ink} />
+            <T size={15} w="700">
+              正在检查最新版本…
+            </T>
+          </View>
+        ) : info?.hasUpdate ? (
+          <>
+            <T size={16} w="800">
+              发现新版本 v{info.latestVersion}
+            </T>
+            <T size={12} color={C.muted}>
+              当前版本 v{info.currentVersion}
+              {info.apkSize > 0 ? ` · 安装包 ${formatBytes(info.apkSize)}` : ""}
+            </T>
+          </>
+        ) : info ? (
+          <>
+            <T size={16} w="800">
+              当前已是最新版本（v{info.currentVersion}）
+            </T>
+            <T size={12} color={C.muted}>
+              最新远端版本 v{info.latestVersion}
+            </T>
+          </>
+        ) : (
+          <>
+            <T size={16} w="800">
+              应用版本 v{CURRENT_VERSION}
+            </T>
+            <T size={12} color={C.muted}>
+              点击下方按钮检查远端最新版本
+            </T>
+          </>
+        )}
+      </View>
+
+      {info?.hasUpdate && (
+        <View
+          style={{
+            ...box,
+            borderColor: "#dedbc9",
+            backgroundColor: C.paper,
+            padding: 13,
+            gap: 6,
+          }}
+        >
+          <T size={12} color={C.muted} w="700">
+            更新内容
+          </T>
+          <T size={13} color={C.ink} style={{ lineHeight: 20 }}>
+            {info.notes || "包含功能优化与稳定性提升"}
+          </T>
+        </View>
+      )}
+
+      {downloading && (
+        <View
+          style={{
+            ...box,
+            borderColor: "#d1d3c7",
+            backgroundColor: C.white,
+            padding: 13,
+            gap: 10,
+          }}
+        >
+          <View style={between}>
+            <T size={13} w="700">
+              正在下载更新包…
+            </T>
+            <T size={12} color={C.muted}>
+              {progress && progress.total > 0
+                ? `${formatBytes(progress.received)} / ${formatBytes(progress.total)}（${pct}%）`
+                : progress
+                  ? formatBytes(progress.received)
+                  : "0%"}
+            </T>
+          </View>
+          <View
+            style={{
+              height: 8,
+              borderRadius: 4,
+              backgroundColor: "#e6e4d8",
+              overflow: "hidden",
+            }}
+          >
+            <View
+              style={{
+                width: `${pct}%`,
+                height: "100%",
+                backgroundColor: C.ink,
+              }}
+            />
+          </View>
+        </View>
+      )}
+
+      {!!error && (
+        <T color={C.red} size={13}>
+          {error}
+        </T>
+      )}
+
+      {info?.hasUpdate && (
+        <View style={{ gap: 8 }}>
+          {downloading ? (
+            <Btn
+              onPress={() => void cancelDownload()}
+              style={{
+                ...box,
+                borderColor: "#d9b4ad",
+                backgroundColor: "#faefec",
+                paddingVertical: 13,
+                alignItems: "center",
+              }}
+            >
+              <T size={15} w="800" color={C.red}>
+                取消下载
+              </T>
+            </Btn>
+          ) : downloadedUri ? (
+            <>
+              <Primary
+                label="重新调起安装"
+                onPress={() => void triggerReinstall()}
+              />
+              <Btn
+                onPress={() => void startDownload()}
+                style={{ alignItems: "center", padding: 6 }}
+              >
+                <T size={13} color={C.muted}>
+                  重新下载安装包
+                </T>
+              </Btn>
+            </>
+          ) : (
+            <Primary
+              label="立即下载并安装"
+              onPress={() => void startDownload()}
+            />
+          )}
+
+          {!downloading && (
+            <Btn
+              onPress={ignoreVersion}
+              style={{ alignItems: "center", padding: 6 }}
+            >
+              <T size={13} color={C.muted}>
+                {s.skippedVersion === info.latestVersion
+                  ? `已忽略 v${info.latestVersion} 弹窗提醒`
+                  : "忽略此版本"}
+              </T>
+            </Btn>
+          )}
+        </View>
+      )}
+
+      {!downloading && (
+        <Btn
+          disabled={checking}
+          onPress={() => void runCheck()}
+          style={{ alignItems: "center", padding: 6 }}
+        >
+          <T size={13} color={C.muted}>
+            {checking ? "正在检查更新…" : "重新检查"}
+          </T>
+        </Btn>
+      )}
+
+      <Pressable
+        accessibilityRole="checkbox"
+        aria-checked={s.autoUpdate}
+        accessibilityState={{ checked: s.autoUpdate }}
+        accessibilityLabel="启动时自动检查更新"
+        onPress={() => onUpdateSettings({ ...s, autoUpdate: !s.autoUpdate })}
+        style={[
+          row,
+          {
+            ...box,
+            borderColor: "#d1d3c7",
+            backgroundColor: C.white,
+            paddingHorizontal: 13,
+            paddingVertical: 11,
+            gap: 11,
+          },
+        ]}
+      >
+        <View
+          style={{
+            width: 20,
+            height: 20,
+            borderRadius: 6,
+            borderWidth: 1.5,
+            borderColor: s.autoUpdate ? C.ink : "#b8bbb0",
+            backgroundColor: s.autoUpdate ? C.ink : C.white,
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          {s.autoUpdate && <Check size={13} strokeWidth={2.8} color="#fff" />}
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <T size={14} w="700">
+            启动时自动检查更新
+          </T>
+          <T size={12} color={C.muted}>
+            打开应用时自动查询是否有新版本安装包
+          </T>
+        </View>
+      </Pressable>
+
+      <Field
+        label="下载加速前缀（选填）"
+        value={mirrorInput}
+        onChange={(t) => {
+          setMirrorInput(t);
+          if (mirrorError) setMirrorError("");
+        }}
+        placeholder="如 https://ghproxy.net/，留空直连 GitHub"
+      />
+      {!!mirrorError && (
+        <T color={C.red} size={13}>
+          {mirrorError}
+        </T>
+      )}
+      <Btn
+        onPress={saveMirror}
+        style={{
+          ...box,
+          borderColor: "#d1d3c7",
+          backgroundColor: C.white,
+          paddingVertical: 11,
+          alignItems: "center",
+        }}
+      >
+        <T size={14} w="700">
+          保存加速地址
         </T>
       </Btn>
     </View>

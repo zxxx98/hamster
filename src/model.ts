@@ -51,6 +51,9 @@ export type Settings = {
   barcodeAppId: string;
   barcodeKey: string;
   barcodeUrl: string;
+  autoUpdate: boolean;
+  updateMirror: string;
+  skippedVersion: string;
 };
 export const defaultSpacePlaces: Record<string, string[]> = {
   厨房: ["冰箱冷藏层", "调味品柜", "水槽下柜"],
@@ -108,6 +111,9 @@ export const defaults: Settings = {
   barcodeAppId: "",
   barcodeKey: "",
   barcodeUrl: "",
+  autoUpdate: true,
+  updateMirror: "",
+  skippedVersion: "",
 };
 const validBarcodeProviders: BarcodeProvider[] = ["open", "mxnzp", "custom"];
 export function hasDomesticBarcodeConfig(
@@ -151,6 +157,17 @@ export function sanitizeBarcodeSettings(s: Settings): Settings {
     barcodeAppId: barcodeProvider === "mxnzp" ? barcodeAppId : "",
     barcodeKey,
     barcodeUrl: barcodeProvider === "custom" ? barcodeUrl : "",
+  };
+}
+export function sanitizeUpdateSettings(s: Settings): Settings {
+  const updateMirror =
+    typeof s.updateMirror === "string" ? s.updateMirror.trim() : "";
+  return {
+    ...s,
+    autoUpdate: typeof s.autoUpdate === "boolean" ? s.autoUpdate : true,
+    updateMirror: updateMirror.startsWith("https://") ? updateMirror : "",
+    skippedVersion:
+      typeof s.skippedVersion === "string" ? s.skippedVersion.trim() : "",
   };
 }
 export function hasSyncConfig(

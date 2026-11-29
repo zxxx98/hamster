@@ -70,12 +70,19 @@ import {
   barcodeProviderLabel,
   hasDomesticBarcodeConfig,
   sanitizeBarcodeSettings,
+  sanitizeUpdateSettings,
   validateList,
   merge,
   validDate,
 } from "./model";
 import { Detail, Editor } from "./Editor";
-import { SettingsPage, ConfigForm, SpaceConfig, BarcodeConfig } from "./Settings";
+import {
+  SettingsPage,
+  ConfigForm,
+  SpaceConfig,
+  BarcodeConfig,
+  UpdateModal,
+} from "./Settings";
 import {
   readData,
   writeData,
@@ -85,6 +92,12 @@ import {
 } from "./device";
 import { syncItems, identify } from "./sync";
 import { lookupBarcode } from "./barcode";
+import {
+  ReleaseInfo,
+  cancelActiveDownload,
+  checkForUpdate,
+  cleanupOldApks,
+} from "./updater";
 import Scanner from "./Scanner";
 type Tab = "home" | "items" | "spaces" | "settings" | "alerts";
 type Modal =
@@ -98,6 +111,7 @@ type Modal =
   | "days"
   | "spaces"
   | "barcode"
+  | "update"
   | null;
 const titleMap = {
   home: "总览",
@@ -117,6 +131,7 @@ const labels = {
   days: "到期提醒时间",
   spaces: "空间与位置",
   barcode: "商品条码库",
+  update: "应用更新",
 };
 const roomIcons = [Milk, Bath, Sofa, BedDouble, Archive, DoorOpen];
 const mainTabs: Tab[] = ["home", "items", "spaces", "settings"];
@@ -180,11 +195,13 @@ export default function App() {
     [aiErr, aiError] = useState(""),
     [returnAI, backAI] = useState(false),
     [returnScan, backScan] = useState(false),
+    [availableUpdate, setAvailableUpdate] = useState<ReleaseInfo | null>(null),
     [shownModal, setShownModal] = useState<Modal>(null),
     [shownNotice, setShownNotice] = useState("");
   const scroller = useRef<ScrollView>(null),
     toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
     autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
+    autoCheckRanRef = useRef(false),
     writes = useRef(Promise.resolve()),
     notifs = useRef(Promise.resolve()),
     aiSession = useRef(0),
@@ -320,12 +337,14 @@ export default function App() {
           if (settings) {
             const parsed = JSON.parse(settings);
             setS(
-              sanitizeBarcodeSettings(
-                sanitizeSyncSettings({
-                  ...defaults,
-                  ...parsed,
-                  spacePlaces: normalizeSpacePlaces(parsed.spacePlaces),
-                }),
+              sanitizeUpdateSettings(
+                sanitizeBarcodeSettings(
+                  sanitizeSyncSettings({
+                    ...defaults,
+                    ...parsed,
+                    spacePlaces: normalizeSpacePlaces(parsed.spacePlaces),
+                  }),
+                ),
               ),
             );
           }
@@ -345,6 +364,36 @@ export default function App() {
     if (ready && settingsRef.current.autoSync && hasSyncConfig(settingsRef.current)) {
       void runAutoSync("pull");
     }
+  }, [ready]);
+  useEffect(() => {
+    if (!ready || autoCheckRanRef.current) return;
+    autoCheckRanRef.current = true;
+    void cleanupOldApks();
+    if (!settingsRef.current.autoUpdate) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      void checkForUpdate()
+        .then((info) => {
+          if (!alive) return;
+          setAvailableUpdate(info);
+          const curS = settingsRef.current;
+          if (
+            info.hasUpdate &&
+            curS.autoUpdate &&
+            curS.skippedVersion !== info.latestVersion &&
+            !modalRef.current
+          ) {
+            setModal("update");
+          }
+        })
+        .catch(() => {
+          // Silent background update check ignores network errors.
+        });
+    }, 1500);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
   }, [ready]);
   useEffect(() => {
     if (!ready) return;
@@ -420,6 +469,7 @@ export default function App() {
     scanSession.current++;
     scanBusyRef.current = false;
     setScanBusy(false);
+    void cancelActiveDownload();
     setModal(null);
     busy(false);
     aiError("");
@@ -707,7 +757,7 @@ export default function App() {
     }
   }
   function openConfig(
-    m: "configAI" | "sync" | "days" | "spaces" | "barcode",
+    m: "configAI" | "sync" | "days" | "spaces" | "barcode" | "update",
   ) {
     backAI(false);
     backScan(false);
@@ -1041,6 +1091,7 @@ export default function App() {
               s={s}
               count={liveItems.length}
               open={openConfig}
+              availableUpdate={availableUpdate}
               toggle={async () => {
                 if (s.notify) {
                   setS({ ...s, notify: false });
@@ -1481,6 +1532,15 @@ export default function App() {
                     }
                     message("条码库配置已保存");
                   }}
+                />
+              )}
+              {shownModal === "update" && (
+                <UpdateModal
+                  s={s}
+                  initialInfo={availableUpdate}
+                  onChecked={setAvailableUpdate}
+                  onUpdateSettings={(next) => setS(sanitizeUpdateSettings(next))}
+                  onNotice={message}
                 />
               )}
             </ScrollView>
