@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -15,6 +15,8 @@ import {
   Package,
   Barcode,
   Camera,
+  ChevronDown,
+  ChevronUp,
   ImagePlus,
   Search,
   Sparkles,
@@ -50,23 +52,67 @@ import {
 } from "./icons";
 import { pickItemImage } from "./device";
 import { useKeyboardInputFocus } from "./KeyboardAvoid";
-export function Editor({
+
+const fieldErrors = {
+  name: "请填写物品名称",
+  quantity: "数量应为 0 至 9999999 的整数",
+  room: "请填写空间名称",
+  minimum: "补货线应为 0 至 9999999 的整数",
+  expiry: "请输入有效日期，例如 2027-06-30",
+};
+
+function EditorDisclosure({
+  title,
+  summary,
+  expanded,
+  onToggle,
+  children,
+}: {
+  title: string;
+  summary: string;
+  expanded: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  return (
+    <View style={{ ...box, borderColor: "#d1d3c7", backgroundColor: C.white }}>
+      <Btn
+        expanded={expanded}
+        onPress={onToggle}
+        style={[between, { minHeight: 44, padding: 12, gap: 10 }]}
+      >
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+          <T size={13} w="700">
+            {title}
+          </T>
+          {!expanded && (
+            <T size={12} color={C.muted} lines={1}>
+              {summary}
+            </T>
+          )}
+        </View>
+        <Chevron size={16} color={C.muted} />
+      </Btn>
+      {expanded && (
+        <View
+          style={{ borderTopWidth: 1, borderTopColor: C.gray, padding: 12, gap: 12 }}
+        >
+          {children}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function ItemAppearance({
   item,
-  availableRooms,
-  spacePlaces,
-  onSave,
+  onChange,
 }: {
   item: Item;
-  availableRooms: string[];
-  spacePlaces: Record<string, string[]>;
-  onSave: (i: Item) => void;
+  onChange: (patch: Partial<Pick<Item, "image" | "icon" | "kind">>) => void;
 }) {
-  const [v, set] = useState(item),
-    [custom, setCustom] = useState(false),
-    [amount, setAmount] = useState(String(v.quantity)),
-    [minimum, setMinimum] = useState(String(v.min)),
-    [error, err] = useState(""),
-    [showIcons, setShowIcons] = useState(false),
+  const [showIcons, setShowIcons] = useState(false),
     [iconCat, setIconCat] = useState(iconCategories[0].id),
     [iconQuery, setIconQuery] = useState(""),
     [searching, setSearching] = useState(false),
@@ -75,10 +121,8 @@ export function Editor({
     [imgError, setImgError] = useState("");
   const iconInputRef = useRef<TextInput>(null);
   const onIconFocus = useKeyboardInputFocus(iconInputRef);
-  const change = (k: keyof Item, val: string) =>
-    set((a) => ({ ...a, [k]: val }));
-
   useEffect(() => {
+    if (!showIcons) return;
     const q = iconQuery.trim();
     if (!q) {
       setSearchResults([]);
@@ -105,303 +149,213 @@ export function Editor({
       clearTimeout(timer);
       ac.abort();
     };
-  }, [iconQuery]);
+  }, [showIcons, iconQuery]);
 
   async function chooseImage(camera: boolean) {
     try {
       setImgError("");
       const uri = await pickItemImage(camera);
-      if (uri) change("image", uri);
+      if (uri) onChange({ image: uri });
     } catch (e) {
       setImgError(e instanceof Error ? e.message : "读取图片失败");
     }
   }
 
-  function save() {
-    if (!v.room.trim()) return err("请填写空间名称");
-    if (!v.name.trim()) return err("请填写物品名称");
-    if (!/^\d{1,7}$/.test(amount) || !/^\d{1,7}$/.test(minimum))
-      return err("数量和补货线应为 0 至 9999999 的整数");
-    if (v.expiry && !validDate(v.expiry))
-      return err("请输入有效日期，例如 2027-06-30");
-    onSave({
-      ...v,
-      name: v.name.trim(),
-      room: v.room.trim(),
-      place: v.place.trim(),
-      unit: v.unit.trim() || "件",
-      quantity: Number(amount),
-      min: Number(minimum),
-      updated: Date.now(),
-    });
-  }
-
-  const presetPlaces = !custom ? spacePlaces[v.room] || [] : [];
   const activeCategory = iconCategories.find((c) => c.id === iconCat);
 
   return (
-    <View style={{ gap: 16 }}>
-      <Field
-        label="物品名称"
-        placeholder="例如 每日鲜牛奶"
-        value={v.name}
-        onChange={(s) => change("name", s)}
-      />
-      <View
-        style={{
-          ...box,
-          borderColor: "#d1d3c7",
-          backgroundColor: C.white,
-          padding: 13,
-          gap: 12,
-        }}
-      >
-        <View style={[row, { gap: 12, alignItems: "center" }]}>
-          <View style={{ flexShrink: 0 }}>
-            <ItemVisual item={v} size={60} radius={13} />
-          </View>
-          <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
-            <View style={{ gap: 2 }}>
-              <T size={13} w="700">
-                物品图标与图片
-              </T>
-              <T size={11} color={C.muted}>
-                {v.image
-                  ? "已添加图片（优先显示）"
-                  : isValidIconId(v.icon)
-                    ? "已选线上图标"
-                    : "使用手绘图标"}
-              </T>
-            </View>
-            <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-              <Btn
-                label="上传图片"
-                onPress={() => chooseImage(false)}
-                style={{
-                  ...box,
-                  borderRadius: 16,
-                  borderColor: "#d1d3c7",
-                  backgroundColor: C.paper,
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  ...row,
-                  gap: 5,
-                }}
-              >
-                <ImagePlus size={14} color={C.ink} />
-                <T size={12} w="600">
-                  上传图片
-                </T>
-              </Btn>
-              <Btn
-                label="拍照"
-                onPress={() => chooseImage(true)}
-                style={{
-                  ...box,
-                  borderRadius: 16,
-                  borderColor: "#d1d3c7",
-                  backgroundColor: C.paper,
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  ...row,
-                  gap: 5,
-                }}
-              >
-                <Camera size={14} color={C.ink} />
-                <T size={12} w="600">
-                  拍照
-                </T>
-              </Btn>
-              <Btn
-                label={showIcons ? "收起图标" : "选择图标"}
-                onPress={() => setShowIcons((x) => !x)}
-                style={{
-                  ...box,
-                  borderRadius: 16,
-                  borderColor: showIcons ? C.ink : "#d1d3c7",
-                  backgroundColor: showIcons ? "#fff2bf" : C.paper,
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  ...row,
-                  gap: 5,
-                }}
-              >
-                <Sparkles size={14} color={C.ink} />
-                <T size={12} w="600">
-                  {showIcons ? "收起图标" : "选择图标"}
-                </T>
-              </Btn>
-              {!!v.image && (
-                <Btn
-                  label="移除图片"
-                  onPress={() => change("image", "")}
-                  style={{
-                    ...box,
-                    borderRadius: 16,
-                    borderColor: "#e5c3bd",
-                    backgroundColor: "#fdf3f1",
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                    ...row,
-                    gap: 4,
-                  }}
-                >
-                  <X size={13} color={C.red} />
-                  <T size={12} w="600" color={C.red}>
-                    移除图片
-                  </T>
-                </Btn>
-              )}
-            </View>
-          </View>
+    <View
+      style={{ borderTopWidth: 1, borderTopColor: C.gray, paddingTop: 12, gap: 12 }}
+    >
+      <View style={[row, { gap: 12, alignItems: "center" }]}>
+        <View style={{ flexShrink: 0 }}>
+          <ItemVisual item={item} size={60} radius={13} />
         </View>
-        {!!imgError && (
-          <T size={12} color={C.red}>
-            {imgError}
-          </T>
-        )}
-        {showIcons && (
-          <View
-            style={{
-              gap: 10,
-              borderTopWidth: 1,
-              borderTopColor: "#e5e5da",
-              paddingTop: 12,
-            }}
-          >
-            {!!v.image && (
-              <T size={11} color={C.muted}>
-                当前已添加图片，列表与详情将优先显示图片；移除图片后会显示所选图标。
-              </T>
-            )}
-            <View
+        <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+          <View style={{ gap: 2 }}>
+            <T size={13} w="700">
+              物品图标与图片
+            </T>
+            <T size={11} color={C.muted}>
+              {item.image
+                ? "已添加图片（优先显示）"
+                : isValidIconId(item.icon)
+                  ? "已选线上图标"
+                  : "使用手绘图标"}
+            </T>
+          </View>
+          <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+            <Btn
+              label="上传图片"
+              onPress={() => chooseImage(false)}
               style={{
                 ...box,
-                ...row,
-                borderColor: "#c1c4b6",
+                borderRadius: 16,
+                borderColor: "#d1d3c7",
                 backgroundColor: C.paper,
                 paddingHorizontal: 10,
-                gap: 7,
+                paddingVertical: 6,
+                ...row,
+                gap: 5,
               }}
             >
-              <View style={{ flexShrink: 0 }}>
-                <Search size={15} color={C.muted} />
-              </View>
-              <TextInput
-                ref={iconInputRef}
-                onFocus={onIconFocus}
-                accessibilityLabel="搜索线上图标"
-                value={iconQuery}
-                onChangeText={setIconQuery}
-                placeholder="搜索线上图标（如 牛奶、咖啡、coffee）"
-                placeholderTextColor="#93958b"
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  color: C.ink,
-                  fontFamily: font,
-                  fontSize: 13,
-                  paddingVertical: 10,
-                }}
-              />
-              {!!iconQuery && (
-                <Btn onPress={() => setIconQuery("")} label="清除图标搜索">
-                  <X size={15} color={C.muted} />
-                </Btn>
-              )}
-            </View>
-            {!iconQuery.trim() && (
-              <View style={[row, { flexWrap: "wrap", gap: 6 }]}>
-                {iconCategories.map((c) => (
-                  <Chip
-                    key={c.id}
-                    title={c.label}
-                    active={iconCat === c.id}
-                    onPress={() => setIconCat(c.id)}
-                  />
-                ))}
-                <Chip
-                  title="屋簿手绘"
-                  active={iconCat === "local"}
-                  onPress={() => setIconCat("local")}
-                />
-              </View>
-            )}
-            {searching ? (
-              <View style={{ paddingVertical: 14, alignItems: "center" }}>
-                <ActivityIndicator color={C.ink} />
-              </View>
-            ) : searchErr ? (
-              <T size={12} color={C.red}>
-                {searchErr}
+              <ImagePlus size={14} color={C.ink} />
+              <T size={12} w="600">
+                上传图片
               </T>
-            ) : iconQuery.trim() ? (
-              searchResults.length ? (
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                  {searchResults.map((id) => {
-                    const selected = v.icon === id;
-                    return (
-                      <Btn
-                        key={id}
-                        label={"选择图标 " + id}
-                        onPress={() => change("icon", id)}
-                        style={{
-                          width: 44,
-                          height: 44,
-                          borderRadius: 11,
-                          borderWidth: 1.4,
-                          borderColor: selected ? C.ink : "#d9dbd0",
-                          backgroundColor: selected ? "#fff2bf" : C.paper,
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <OnlineIcon id={id} size={28} />
-                      </Btn>
-                    );
-                  })}
-                </View>
-              ) : (
-                <T size={12} color={C.muted}>
-                  没有找到匹配的线上图标，可换个关键词试试
+            </Btn>
+            <Btn
+              label="拍照"
+              onPress={() => chooseImage(true)}
+              style={{
+                ...box,
+                borderRadius: 16,
+                borderColor: "#d1d3c7",
+                backgroundColor: C.paper,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                ...row,
+                gap: 5,
+              }}
+            >
+              <Camera size={14} color={C.ink} />
+              <T size={12} w="600">
+                拍照
+              </T>
+            </Btn>
+            <Btn
+              label={showIcons ? "收起图标" : "选择图标"}
+              onPress={() => setShowIcons((x) => !x)}
+              style={{
+                ...box,
+                borderRadius: 16,
+                borderColor: showIcons ? C.ink : "#d1d3c7",
+                backgroundColor: showIcons ? "#fff2bf" : C.paper,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                ...row,
+                gap: 5,
+              }}
+            >
+              <Sparkles size={14} color={C.ink} />
+              <T size={12} w="600">
+                {showIcons ? "收起图标" : "选择图标"}
+              </T>
+            </Btn>
+            {!!item.image && (
+              <Btn
+                label="移除图片"
+                onPress={() => onChange({ image: "" })}
+                style={{
+                  ...box,
+                  borderRadius: 16,
+                  borderColor: "#e5c3bd",
+                  backgroundColor: "#fdf3f1",
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  ...row,
+                  gap: 4,
+                }}
+              >
+                <X size={13} color={C.red} />
+                <T size={12} w="600" color={C.red}>
+                  移除图片
                 </T>
-              )
-            ) : iconCat === "local" ? (
+              </Btn>
+            )}
+          </View>
+        </View>
+      </View>
+      {!!imgError && (
+        <T size={12} color={C.red}>
+          {imgError}
+        </T>
+      )}
+      {showIcons && (
+        <View
+          style={{
+            gap: 10,
+            borderTopWidth: 1,
+            borderTopColor: "#e5e5da",
+            paddingTop: 12,
+          }}
+        >
+          {!!item.image && (
+            <T size={11} color={C.muted}>
+              当前已添加图片，列表与详情将优先显示图片；移除图片后会显示所选图标。
+            </T>
+          )}
+          <View
+            style={{
+              ...box,
+              ...row,
+              borderColor: "#c1c4b6",
+              backgroundColor: C.paper,
+              paddingHorizontal: 10,
+              gap: 7,
+            }}
+          >
+            <View style={{ flexShrink: 0 }}>
+              <Search size={15} color={C.muted} />
+            </View>
+            <TextInput
+              ref={iconInputRef}
+              onFocus={onIconFocus}
+              accessibilityLabel="搜索线上图标"
+              value={iconQuery}
+              onChangeText={setIconQuery}
+              placeholder="搜索线上图标（如 牛奶、咖啡、coffee）"
+              placeholderTextColor="#93958b"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                color: C.ink,
+                fontFamily: font,
+                fontSize: 13,
+                paddingVertical: 10,
+              }}
+            />
+            {!!iconQuery && (
+              <Btn onPress={() => setIconQuery("")} label="清除图标搜索">
+                <X size={15} color={C.muted} />
+              </Btn>
+            )}
+          </View>
+          {!iconQuery.trim() && (
+            <View style={[row, { flexWrap: "wrap", gap: 6 }]}>
+              {iconCategories.map((c) => (
+                <Chip
+                  key={c.id}
+                  title={c.label}
+                  active={iconCat === c.id}
+                  onPress={() => setIconCat(c.id)}
+                />
+              ))}
+              <Chip
+                title="屋簿手绘"
+                active={iconCat === "local"}
+                onPress={() => setIconCat("local")}
+              />
+            </View>
+          )}
+          {searching ? (
+            <View style={{ paddingVertical: 14, alignItems: "center" }}>
+              <ActivityIndicator color={C.ink} />
+            </View>
+          ) : searchErr ? (
+            <T size={12} color={C.red}>
+              {searchErr}
+            </T>
+          ) : iconQuery.trim() ? (
+            searchResults.length ? (
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                {localKinds.map((k) => {
-                  const selected = !isValidIconId(v.icon) && v.kind === k.id;
-                  return (
-                    <Btn
-                      key={k.id}
-                      label={"选择手绘 " + k.label}
-                      onPress={() =>
-                        set((a) => ({ ...a, kind: k.id, icon: "" }))
-                      }
-                      style={{
-                        width: 44,
-                        height: 44,
-                        borderRadius: 11,
-                        borderWidth: 1.4,
-                        borderColor: selected ? C.ink : "#d9dbd0",
-                        backgroundColor: selected ? "#fff2bf" : C.paper,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <ItemArt kind={k.id} size={36} />
-                    </Btn>
-                  );
-                })}
-              </View>
-            ) : (
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                {(activeCategory?.icons || []).map((id) => {
-                  const selected = v.icon === id;
+                {searchResults.map((id) => {
+                  const selected = item.icon === id;
                   return (
                     <Btn
                       key={id}
                       label={"选择图标 " + id}
-                      onPress={() => change("icon", id)}
+                      onPress={() => onChange({ icon: id })}
                       style={{
                         width: 44,
                         height: 44,
@@ -418,10 +372,131 @@ export function Editor({
                   );
                 })}
               </View>
-            )}
-          </View>
-        )}
-      </View>
+            ) : (
+              <T size={12} color={C.muted}>
+                没有找到匹配的线上图标，可换个关键词试试
+              </T>
+            )
+          ) : iconCat === "local" ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {localKinds.map((k) => {
+                const selected = !isValidIconId(item.icon) && item.kind === k.id;
+                return (
+                  <Btn
+                    key={k.id}
+                    label={"选择手绘 " + k.label}
+                    onPress={() => onChange({ kind: k.id, icon: "" })}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 11,
+                      borderWidth: 1.4,
+                      borderColor: selected ? C.ink : "#d9dbd0",
+                      backgroundColor: selected ? "#fff2bf" : C.paper,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <ItemArt kind={k.id} size={36} />
+                  </Btn>
+                );
+              })}
+            </View>
+          ) : (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {(activeCategory?.icons || []).map((id) => {
+                const selected = item.icon === id;
+                return (
+                  <Btn
+                    key={id}
+                    label={"选择图标 " + id}
+                    onPress={() => onChange({ icon: id })}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 11,
+                      borderWidth: 1.4,
+                      borderColor: selected ? C.ink : "#d9dbd0",
+                      backgroundColor: selected ? "#fff2bf" : C.paper,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <OnlineIcon id={id} size={28} />
+                  </Btn>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+export function Editor({
+  item,
+  availableRooms,
+  spacePlaces,
+  onSave,
+}: {
+  item: Item;
+  availableRooms: string[];
+  spacePlaces: Record<string, string[]>;
+  onSave: (i: Item) => void;
+}) {
+  const [v, set] = useState(item),
+    [custom, setCustom] = useState(() => !availableRooms.includes(item.room)),
+    [amount, setAmount] = useState(String(v.quantity)),
+    [minimum, setMinimum] = useState(String(v.min)),
+    [error, setError] = useState<keyof typeof fieldErrors | null>(null),
+    [showLocation, setShowLocation] = useState(false),
+    [showMore, setShowMore] = useState(false);
+  const change = (k: keyof Item, val: string) =>
+    set((a) => ({ ...a, [k]: val }));
+
+  function save() {
+    if (!v.name.trim()) return setError("name");
+    if (!/^\d{1,7}$/.test(amount)) return setError("quantity");
+    if (!v.room.trim()) {
+      setShowLocation(true);
+      return setError("room");
+    }
+    if (v.expiry && !validDate(v.expiry)) {
+      setShowMore(true);
+      return setError("expiry");
+    }
+    if (!/^\d{1,7}$/.test(minimum)) {
+      setShowMore(true);
+      return setError("minimum");
+    }
+    setError(null);
+    onSave({
+      ...v,
+      name: v.name.trim(),
+      room: v.room.trim(),
+      place: v.place.trim(),
+      unit: v.unit.trim() || "件",
+      quantity: Number(amount),
+      min: Number(minimum),
+      updated: Date.now(),
+    });
+  }
+
+  const presetPlaces = !custom ? spacePlaces[v.room] || [] : [];
+  const locationSummary = v.room.trim()
+    ? [v.room.trim(), v.place.trim()].filter(Boolean).join(" / ")
+    : "选择空间";
+
+  return (
+    <View style={{ gap: 16 }}>
+      <Field
+        label="物品名称"
+        placeholder="例如 每日鲜牛奶"
+        value={v.name}
+        onChange={(s) => change("name", s)}
+      />
+      {error === "name" && <T color={C.red}>{fieldErrors.name}</T>}
       <View style={[row, { gap: 10, alignItems: "flex-start" }]}>
         <Field flex label="数量" numeric value={amount} onChange={setAmount} />
         <Field
@@ -431,83 +506,107 @@ export function Editor({
           onChange={(s) => change("unit", s)}
         />
       </View>
-      <View style={{ gap: 8 }}>
-        <T w="700" size={13}>
-          收纳空间
-        </T>
-        <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-          {availableRooms.map((r) => (
-            <Chip
-              key={r}
-              title={r}
-              active={!custom && r === v.room}
-              onPress={() => {
-                setCustom(false);
-                change("room", r);
-              }}
-            />
-          ))}
-          <Chip
-            title="自定义"
-            active={custom}
-            onPress={() => {
-              setCustom(true);
-              change("room", "");
-            }}
-          />
-        </View>
-        {custom && (
-          <Field
-            label="空间名称"
-            placeholder="例如 书房"
-            value={v.room}
-            onChange={(s) => change("room", s)}
-          />
-        )}
-      </View>
-      <View style={{ gap: 8 }}>
-        <Field
-          label="具体位置"
-          placeholder="例如 冰箱冷藏层"
-          value={v.place}
-          onChange={(s) => change("place", s)}
-        />
-        {presetPlaces.length > 0 && (
+      {error === "quantity" && <T color={C.red}>{fieldErrors.quantity}</T>}
+      <EditorDisclosure
+        title="收纳位置"
+        summary={locationSummary}
+        expanded={showLocation}
+        onToggle={() => setShowLocation((open) => !open)}
+      >
+        <View style={{ gap: 8 }}>
+          <T w="700" size={13}>
+            收纳空间
+          </T>
           <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-            {presetPlaces.map((p) => (
+            {availableRooms.map((r) => (
               <Chip
-                key={p}
-                title={p}
-                active={v.place === p}
-                onPress={() => change("place", p)}
+                key={r}
+                title={r}
+                active={!custom && r === v.room}
+                onPress={() => {
+                  setCustom(false);
+                  change("room", r);
+                }}
               />
             ))}
+            <Chip
+              title="自定义"
+              active={custom}
+              onPress={() => {
+                if (!custom) {
+                  setCustom(true);
+                  change("room", "");
+                }
+              }}
+            />
           </View>
+          {custom && (
+            <Field
+              label="空间名称"
+              placeholder="例如 书房"
+              value={v.room}
+              onChange={(s) => change("room", s)}
+            />
+          )}
+          {error === "room" && <T color={C.red}>{fieldErrors.room}</T>}
+        </View>
+        <View style={{ gap: 8 }}>
+          <Field
+            label="具体位置"
+            placeholder="例如 冰箱冷藏层"
+            value={v.place}
+            onChange={(s) => change("place", s)}
+          />
+          {presetPlaces.length > 0 && (
+            <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+              {presetPlaces.map((p) => (
+                <Chip
+                  key={p}
+                  title={p}
+                  active={v.place === p}
+                  onPress={() => change("place", p)}
+                />
+              ))}
+            </View>
+          )}
+        </View>
+      </EditorDisclosure>
+      <EditorDisclosure
+        title="更多选项"
+        summary="到期日、补货线、条码、图片和图标"
+        expanded={showMore}
+        onToggle={() => setShowMore((open) => !open)}
+      >
+        <View style={[row, { gap: 10, alignItems: "flex-start" }]}>
+          <Field
+            flex
+            label="到期日（选填）"
+            placeholder="YYYY-MM-DD"
+            value={v.expiry}
+            onChange={(s) => change("expiry", s)}
+          />
+          <Field
+            flex
+            label="补货线"
+            numeric
+            value={minimum}
+            onChange={setMinimum}
+          />
+        </View>
+        {(error === "expiry" || error === "minimum") && (
+          <T color={C.red}>{fieldErrors[error]}</T>
         )}
-      </View>
-      <View style={[row, { gap: 10, alignItems: "flex-start" }]}>
         <Field
-          flex
-          label="到期日（选填）"
-          placeholder="YYYY-MM-DD"
-          value={v.expiry}
-          onChange={(s) => change("expiry", s)}
+          label="商品条码（选填）"
+          value={v.barcode}
+          onChange={(s) => change("barcode", s)}
+          placeholder="商品包装上的条码数字"
         />
-        <Field
-          flex
-          label="补货线"
-          numeric
-          value={minimum}
-          onChange={setMinimum}
+        <ItemAppearance
+          item={v}
+          onChange={(appearance) => set((draft) => ({ ...draft, ...appearance }))}
         />
-      </View>
-      <Field
-        label="商品条码（选填）"
-        value={v.barcode}
-        onChange={(s) => change("barcode", s)}
-        placeholder="商品包装上的条码数字"
-      />
-      {!!error && <T color={C.red}>{error}</T>}
+      </EditorDisclosure>
       <Primary label="保存物品" onPress={save} />
     </View>
   );

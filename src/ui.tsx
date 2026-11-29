@@ -74,17 +74,20 @@ export function Btn({
   style,
   label,
   disabled = false,
+  expanded,
 }: {
   children: React.ReactNode;
   onPress: () => void;
   style?: ViewStyle | ViewStyle[];
   label?: string;
   disabled?: boolean;
+  expanded?: boolean;
 }) {
   return (
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
+      aria-expanded={expanded}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [

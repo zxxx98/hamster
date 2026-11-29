@@ -650,10 +650,11 @@ export default function App() {
         modalAnim.setValue(1);
       }
     } else if (shownModal) {
+      const isScanner = shownModal === "scan";
       Animated.timing(modalAnim, {
         toValue: 0,
-        duration: 180,
-        easing: Easing.in(Easing.quad),
+        duration: isScanner ? 180 : 100,
+        easing: isScanner ? Easing.in(Easing.quad) : Easing.out(Easing.quad),
         useNativeDriver: Platform.OS !== "web",
       }).start(({ finished }) => {
         if (finished && !modalRef.current) {
@@ -1492,10 +1493,7 @@ export default function App() {
                 : Platform.OS === "web"
                   ? ("calc(8px + env(safe-area-inset-bottom, 0px))" as unknown as number)
                   : 8,
-              opacity: modalAnim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.4, 1],
-              }),
+              opacity: modalAnim,
               transform: [
                 {
                   translateY: Animated.add(
