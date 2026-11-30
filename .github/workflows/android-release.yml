@@ -246,7 +246,7 @@ jobs:
           ./gradlew assembleRelease \
             --no-daemon \
             -I "${RUNNER_TEMP}/wubu-ci-init.gradle" \
-            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+            -PreactNativeArchitectures=arm64-v8a
 
       - name: Package release APK & checksum
         env:

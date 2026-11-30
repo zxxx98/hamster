@@ -82,6 +82,7 @@ import {
   validDate,
 } from "./model";
 import { Detail, Editor } from "./Editor";
+import { PurchaseList, type PurchaseStep } from "./PurchaseList";
 import {
   SettingsPage,
   ConfigForm,
@@ -388,6 +389,7 @@ export default function App({
   const [tab, tabTo] = useState<Tab>("home"),
     [mainIndex, setMainIndex] = useState(0),
     [shownAlerts, setShownAlerts] = useState(false),
+    [purchaseStep, setPurchaseStep] = useState<PurchaseStep | null>(null),
     [modal, setModal] = useState<Modal>(null),
     [draft, setDraft] = useState<Item>(() => newItem()),
     [selected, select] = useState(""),
@@ -438,6 +440,7 @@ export default function App({
     tabRef = useRef(tab),
     mainTabRef = useRef<MainTab>("home"),
     shownAlertsRef = useRef(shownAlerts),
+    purchaseStepRef = useRef(purchaseStep),
     modalRef = useRef(modal),
     noticeRef = useRef(notice),
     frameRef = useRef(frame),
@@ -449,6 +452,7 @@ export default function App({
   readyRef.current = ready;
   tabRef.current = tab;
   shownAlertsRef.current = shownAlerts;
+  purchaseStepRef.current = purchaseStep;
   modalRef.current = modal;
   noticeRef.current = notice;
   frameRef.current = frame;
@@ -606,7 +610,8 @@ export default function App({
             info.hasUpdate &&
             curS.autoUpdate &&
             curS.skippedVersion !== info.latestVersion &&
-            !modalRef.current
+            !modalRef.current &&
+            !purchaseStepRef.current
           ) {
             setModal("update");
           }
@@ -742,6 +747,7 @@ export default function App({
   const go = useCallback(
     (t: Tab, opts?: { keepFilter?: boolean; focusSearch?: boolean }) => {
       close();
+      setPurchaseStep(null);
       if (searchFocusTimerRef.current) {
         clearTimeout(searchFocusTimerRef.current);
         searchFocusTimerRef.current = null;
@@ -868,10 +874,18 @@ export default function App({
       },
     }),
   ).current;
+  const backPurchase = useCallback(() => {
+    Keyboard.dismiss();
+    setPurchaseStep((step) => step === "edit" ? null : "edit");
+  }, []);
   useEffect(() => {
     const back = () => {
       if (modal) {
         close();
+        return true;
+      }
+      if (purchaseStep) {
+        backPurchase();
         return true;
       }
       if (tab === "alerts") {
@@ -893,7 +907,7 @@ export default function App({
     }
     const sub = BackHandler.addEventListener("hardwareBackPress", back);
     return () => sub.remove();
-  }, [modal, tab, close, go]);
+  }, [modal, purchaseStep, tab, close, go, backPurchase]);
   const liveItems = useMemo(
       () => items.filter((i) => !i.deleted).sort((a, b) => b.updated - a.updated),
       [items],
@@ -1137,6 +1151,8 @@ export default function App({
   return (
     <View style={frameStyle}>
       <View
+        aria-hidden={!!purchaseStep}
+        importantForAccessibility={purchaseStep ? "no-hide-descendants" : "auto"}
         style={[
           between,
           {
@@ -1202,7 +1218,11 @@ export default function App({
           </View>
         </View>
       </View>
-      <View style={{ flex: 1, overflow: "hidden" }}>
+      <View
+        aria-hidden={!!purchaseStep}
+        importantForAccessibility={purchaseStep ? "no-hide-descendants" : "auto"}
+        style={{ flex: 1, overflow: "hidden" }}
+      >
         <Animated.View style={{ flex: 1, opacity: pagerOpacity }}>
           <TabPager
             ref={pagerRef}
@@ -1305,6 +1325,7 @@ export default function App({
                 </Circle>
               </View>
               <View style={{ gap: 18 }}>
+                <Primary label="生成采购清单" onPress={() => setPurchaseStep("edit")} />
                 <View style={[row, { gap: 7 }]}>
                   {[
                     ["all", "全部"],
@@ -1347,6 +1368,8 @@ export default function App({
         )}
       </View>
       <View
+        aria-hidden={!!purchaseStep}
+        importantForAccessibility={purchaseStep ? "no-hide-descendants" : "auto"}
         style={{
           ...row,
           backgroundColor: "#fbfaf5",
@@ -1420,6 +1443,16 @@ export default function App({
           );
         })}
       </View>
+      {purchaseStep && (
+        <PurchaseList
+          inventory={liveItems}
+          expiry={expiry}
+          low={low}
+          step={purchaseStep}
+          onStep={setPurchaseStep}
+          onBack={backPurchase}
+        />
+      )}
       {shownModal === "scan" && (
         <Animated.View
           accessibilityViewIsModal

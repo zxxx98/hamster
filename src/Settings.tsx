@@ -26,7 +26,6 @@ import {
   sanitizeSyncSettings,
   sanitizeUpdateSettings,
 } from "./model";
-import { lookupBarcode } from "./barcode";
 import {
   CURRENT_VERSION,
   DownloadProgress,
@@ -94,7 +93,7 @@ export const SettingsPage = memo(function SettingsPage({
       icon: ScanBarcode,
       label: "商品条码库",
       sub: hasDomesticBarcodeConfig(s)
-        ? `${barcodeProviderLabel[s.barcodeProvider]} · 未命中回退开源库`
+        ? barcodeProviderLabel[s.barcodeProvider]
         : "开源商品库（免配置）· 可配国内 69 码",
       fn: () => open("barcode"),
     },
@@ -751,7 +750,7 @@ const barcodeChips: { id: BarcodeProvider; label: string }[] = [
 const barcodeHints: Record<BarcodeProvider, string> = {
   open: "无需配置密钥，扫码时直接查询 Open Food / Beauty / Products Facts 开源商品库（覆盖常见食品饮料，部分日用品需手动补充）。注意：条码仅含商品名与规格，不包含批次保质期。",
   mxnzp:
-    "前往 mxnzp.com 申请免费的 app_id 与 app_secret，对国内 69 码覆盖更全；未命中或超时自动回退开源商品库。注意：条码仅含商品信息，保质期需手动或拍照录入。",
+    "前往 mxnzp.com 申请免费的 app_id 与 app_secret，对国内 69 码覆盖更全。注意：条码仅含商品信息，保质期需手动或拍照录入。",
   custom:
     "接入聚合、阿里云市场或自建 HTTPS 条码查询接口（GET）。地址可包含 {barcode} 和 {key}；未写 {barcode} 时自动追加 ?barcode=...，填写密钥且未写 {key} 时通过 Authorization 请求头发送。",
 };
@@ -765,18 +764,10 @@ export function BarcodeConfig({
 }) {
   const [v, setV] = useState<Settings>(() => sanitizeBarcodeSettings(s));
   const [error, setError] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [testInfo, setTestInfo] = useState<{ ok: boolean; text: string } | null>(
-    null,
-  );
-  const testSeq = useRef(0);
 
   function switchProvider(next: BarcodeProvider) {
     if (next === v.barcodeProvider) return;
-    testSeq.current++;
-    setTesting(false);
     setError("");
-    setTestInfo(null);
     setV((prev) => ({
       ...prev,
       barcodeProvider: next,
@@ -788,66 +779,25 @@ export function BarcodeConfig({
 
   function put(k: "barcodeAppId" | "barcodeKey" | "barcodeUrl", val: string) {
     if (error) setError("");
-    if (testInfo) setTestInfo(null);
     setV((prev) => ({ ...prev, [k]: val }));
-  }
-
-  function validate(target: Settings): string {
-    if (target.barcodeProvider === "mxnzp") {
-      if (!target.barcodeAppId.trim() || !target.barcodeKey.trim()) {
-        return "请填写 MXNZP 的 app_id 和 app_secret";
-      }
-    } else if (target.barcodeProvider === "custom") {
-      if (!target.barcodeUrl.trim().startsWith("https://")) {
-        return "请输入以 https:// 开头的查询地址";
-      }
-    }
-    return "";
   }
 
   function save() {
     const cleaned = sanitizeBarcodeSettings(v);
-    const msg = validate(cleaned);
-    if (msg) return setError(msg);
+    if (
+      cleaned.barcodeProvider === "mxnzp" &&
+      (!cleaned.barcodeAppId || !cleaned.barcodeKey)
+    ) {
+      return setError("请填写 MXNZP 的 app_id 和 app_secret");
+    }
+    if (
+      cleaned.barcodeProvider === "custom" &&
+      !cleaned.barcodeUrl.startsWith("https://")
+    ) {
+      return setError("请输入以 https:// 开头的查询地址");
+    }
     setError("");
     onSave(cleaned);
-  }
-
-  async function runTest() {
-    const cleaned = sanitizeBarcodeSettings(v);
-    const msg = validate(cleaned);
-    if (msg) {
-      setError(msg);
-      return;
-    }
-    const token = ++testSeq.current;
-    setError("");
-    setTesting(true);
-    setTestInfo(null);
-    try {
-      const res = await lookupBarcode("6921168593910", cleaned);
-      if (token !== testSeq.current) return;
-      if (res.product) {
-        const warnNote =
-          cleaned.barcodeProvider !== "open" &&
-          res.product.source === "开源商品库"
-            ? "（已回退开源库）"
-            : "";
-        setTestInfo({
-          ok: true,
-          text: `已匹配：${res.product.name} · 单位「${res.product.unit}」（来源：${res.product.source}${warnNote}）`,
-        });
-      } else {
-        setTestInfo({
-          ok: false,
-          text: res.warning
-            ? `${res.warning}，且开源库未命中`
-            : "未查到此测试条码，请检查网络或配置",
-        });
-      }
-    } finally {
-      if (token === testSeq.current) setTesting(false);
-    }
   }
 
   return (
@@ -905,31 +855,7 @@ export function BarcodeConfig({
           {error}
         </T>
       )}
-      {testInfo && (
-        <View
-          style={{
-            ...box,
-            borderColor: testInfo.ok ? "#9ab59a" : "#d9b4ad",
-            backgroundColor: testInfo.ok ? "#ebf3e8" : "#faefec",
-            paddingHorizontal: 12,
-            paddingVertical: 10,
-          }}
-        >
-          <T size={13} color={testInfo.ok ? "#2f5731" : C.red}>
-            {testInfo.text}
-          </T>
-        </View>
-      )}
       <Primary label="保存条码库配置" onPress={save} />
-      <Btn
-        disabled={testing}
-        onPress={() => void runTest()}
-        style={{ alignItems: "center", padding: 6 }}
-      >
-        <T size={13} color={C.muted}>
-          {testing ? "正在测试查询…" : "测试查询（农夫山泉 6921168593910）"}
-        </T>
-      </Btn>
     </View>
   );
 }
