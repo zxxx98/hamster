@@ -9,7 +9,6 @@ export default function Scanner({
   barcode,
   onBarcodeChange,
   onSubmitManual,
-  providerLabel,
   onOpenProvider,
   desktop,
 }: ScannerProps) {
@@ -45,7 +44,6 @@ export default function Scanner({
         barcode={barcode}
         onBarcodeChange={onBarcodeChange}
         onSubmitManual={onSubmitManual}
-        providerLabel={providerLabel}
         onOpenProvider={onOpenProvider}
         onClose={onClose}
         desktop={desktop}

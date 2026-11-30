@@ -18,8 +18,7 @@ export type ScannerProps = {
   barcode: string;
   onBarcodeChange: (val: string) => void;
   onSubmitManual: () => void;
-  providerLabel: string;
-  onOpenProvider: () => void;
+  onOpenProvider?: () => void;
   desktop?: boolean;
 };
 
@@ -171,8 +170,7 @@ type OverlayProps = {
   barcode: string;
   onBarcodeChange: (val: string) => void;
   onSubmitManual: () => void;
-  providerLabel: string;
-  onOpenProvider: () => void;
+  onOpenProvider?: () => void;
   onClose: () => void;
   desktop?: boolean;
 };
@@ -192,7 +190,6 @@ export function ScannerOverlay({
   barcode,
   onBarcodeChange,
   onSubmitManual,
-  providerLabel,
   onOpenProvider,
   onClose,
   desktop = false,
@@ -541,22 +538,24 @@ export function ScannerOverlay({
               {showManual ? "收起手动输入" : "手动输入条码"}
             </T>
           </Btn>
-          <Btn
-            onPress={onOpenProvider}
-            style={{
-              backgroundColor: "rgba(25, 29, 25, 0.78)",
-              borderWidth: 1,
-              borderColor: "rgba(255, 254, 250, 0.22)",
-              borderRadius: 16,
-              paddingHorizontal: 13,
-              paddingVertical: 9,
-              flexShrink: 1,
-            }}
-          >
-            <T size={12} w="600" color="#fffefa" lines={1}>
-              条码库：{providerLabel} · 切换
-            </T>
-          </Btn>
+          {onOpenProvider && (
+            <Btn
+              onPress={onOpenProvider}
+              style={{
+                backgroundColor: "rgba(25, 29, 25, 0.78)",
+                borderWidth: 1,
+                borderColor: "rgba(255, 254, 250, 0.22)",
+                borderRadius: 16,
+                paddingHorizontal: 13,
+                paddingVertical: 9,
+                flexShrink: 1,
+              }}
+            >
+              <T size={12} w="600" color="#fffefa" lines={1}>
+                条码库：开源库 · 切换
+              </T>
+            </Btn>
+          )}
         </View>
       </View>
     </View>

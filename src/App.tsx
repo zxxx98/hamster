@@ -17,9 +17,8 @@ import {
   BackHandler,
   AppState,
   Image,
-  ActivityIndicator,
   Keyboard,
-  TextStyle,
+  ViewStyle,
   Animated,
   Easing,
   PanResponder,
@@ -75,7 +74,6 @@ import {
   normalizeSpacePlaces,
   hasSyncConfig,
   sanitizeSyncSettings,
-  barcodeProviderLabel,
   hasDomesticBarcodeConfig,
   sanitizeBarcodeSettings,
   sanitizeUpdateSettings,
@@ -373,7 +371,11 @@ function itemsChanged(a: Item[], b: Item[]): boolean {
   }
   return false;
 }
-export default function App() {
+export default function App({
+  onStartupLayout,
+}: {
+  onStartupLayout?: () => void;
+}) {
   const { width, height } = useWindowDimensions(),
     desktop = Platform.OS === "web" && width >= 640 && height >= 520,
     framedMid = Platform.OS === "web" && !desktop && width > 496,
@@ -571,8 +573,11 @@ export default function App() {
           setReady(true);
         }
       } catch (e) {
-        if (live)
-          setInitError(e instanceof Error ? e.message : "读取本机数据失败");
+        if (live) {
+          setInitError(
+            e instanceof Error && e.message ? e.message : "读取本机数据失败",
+          );
+        }
       }
     }
     load();
@@ -1089,24 +1094,48 @@ export default function App() {
     { id: "spaces", label: "空间", icon: LayoutGrid },
     { id: "settings", label: "设置", icon: SlidersHorizontal },
   ];
+  const frameStyle: ViewStyle = {
+    flex: 1,
+    width: "100%",
+    maxWidth: 496,
+    alignSelf: "center",
+    height: desktop ? "96%" : "100%",
+    maxHeight: desktop ? Math.min(height - 30, 960) : undefined,
+    backgroundColor: C.paper,
+    borderWidth: desktop ? 1.3 : 0,
+    borderColor: desktop ? "#989e8c" : "#c9ccbf",
+    ...(framedMid ? { borderLeftWidth: 1, borderRightWidth: 1 } : {}),
+    borderRadius: desktop ? 24 : 0,
+    overflow: "hidden",
+    ...(desktop ? { boxShadow: "5px 6px 0px #cdd1c3" } : {}),
+  };
+  if (!ready) {
+    if (!initError) {
+      return Platform.OS === "web" ? <View style={frameStyle} /> : null;
+    }
+
+    return (
+      <View style={frameStyle} onLayout={onStartupLayout}>
+        <View style={{ flex: 1, justifyContent: "center", padding: 24, gap: 12 }}>
+          <T color={C.red}>{initError}</T>
+          <Primary
+            label="重新读取"
+            onPress={() => {
+              setInitError("");
+              setRetry((x) => x + 1);
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  const aiConfigured = Boolean(
+    s.aiKey?.trim() && s.model?.trim() && s.aiUrl?.startsWith("https://"),
+  );
+
   return (
-    <View
-      style={{
-        flex: 1,
-        width: "100%",
-        maxWidth: 496,
-        alignSelf: "center",
-        height: desktop ? "96%" : "100%",
-        maxHeight: desktop ? Math.min(height - 30, 960) : undefined,
-        backgroundColor: C.paper,
-        borderWidth: desktop ? 1.3 : 0,
-        borderColor: desktop ? "#989e8c" : "#c9ccbf",
-        ...(framedMid ? { borderLeftWidth: 1, borderRightWidth: 1 } : {}),
-        borderRadius: desktop ? 24 : 0,
-        overflow: "hidden",
-        ...(desktop ? { boxShadow: "5px 6px 0px #cdd1c3" } : {}),
-      }}
-    >
+    <View style={frameStyle}>
       <View
         style={[
           between,
@@ -1173,170 +1202,150 @@ export default function App() {
           </View>
         </View>
       </View>
-      {!ready ? (
-        <View
-          style={{ flex: 1, justifyContent: "center", padding: 24, gap: 12 }}
-        >
-          {initError ? (
-            <>
-              <T>{initError}</T>
-              <Primary
-                label="重新读取"
-                onPress={() => {
-                  setInitError("");
-                  setRetry((x) => x + 1);
-                }}
-              />
-            </>
-          ) : (
-            <ActivityIndicator color={C.ink} />
-          )}
-        </View>
-      ) : (
-        <View style={{ flex: 1, overflow: "hidden" }}>
-          <Animated.View style={{ flex: 1, opacity: pagerOpacity }}>
-            <TabPager
-              ref={pagerRef}
-              page={mainIndex}
-              scrollEnabled={!modal && tab !== "alerts"}
-              onPageSelected={handlePageSelected}
-            >
-            <ScrollView
-              ref={homeScrollRef}
-              nestedScrollEnabled
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              style={tabScrollStyle}
-              contentContainerStyle={tabScrollContent}
-            >
-              <Home
-                items={liveItems}
-                days={s.days}
-                width={frame}
-                period={period}
-                onAlert={alertPage}
-                onItem={detail}
-                allItems={goItems}
-                allRooms={goSpaces}
-              />
-            </ScrollView>
-            <ItemsTab
+      <View style={{ flex: 1, overflow: "hidden" }}>
+        <Animated.View style={{ flex: 1, opacity: pagerOpacity }}>
+          <TabPager
+            ref={pagerRef}
+            page={mainIndex}
+            scrollEnabled={!modal && tab !== "alerts"}
+            onPageSelected={handlePageSelected}
+          >
+          <ScrollView
+            ref={homeScrollRef}
+            onContentSizeChange={onStartupLayout}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            style={tabScrollStyle}
+            contentContainerStyle={tabScrollContent}
+          >
+            <Home
               items={liveItems}
               days={s.days}
-              allRooms={allRooms}
-              room={room}
-              query={query}
-              onRoom={setRoom}
-              onQuery={setQuery}
+              width={frame}
+              period={period}
+              onAlert={alertPage}
               onItem={detail}
-              searchInputRef={searchInputRef}
-              scrollRef={itemsScrollRef}
+              allItems={goItems}
+              allRooms={goSpaces}
             />
-            <SpacesTab
-              allRooms={allRooms}
-              items={liveItems}
-              frame={frame}
-              onOpenRoom={openRoomItems}
-              scrollRef={spacesScrollRef}
+          </ScrollView>
+          <ItemsTab
+            items={liveItems}
+            days={s.days}
+            allRooms={allRooms}
+            room={room}
+            query={query}
+            onRoom={setRoom}
+            onQuery={setQuery}
+            onItem={detail}
+            searchInputRef={searchInputRef}
+            scrollRef={itemsScrollRef}
+          />
+          <SpacesTab
+            allRooms={allRooms}
+            items={liveItems}
+            frame={frame}
+            onOpenRoom={openRoomItems}
+            scrollRef={spacesScrollRef}
+          />
+          <ScrollView
+            ref={settingsScrollRef}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            style={tabScrollStyle}
+            contentContainerStyle={tabScrollContent}
+          >
+            <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
+              <T size={27} w="900">
+                {titleMap.settings}
+              </T>
+            </View>
+            <SettingsPage
+              s={s}
+              count={liveItems.length}
+              open={openConfig}
+              availableUpdate={availableUpdate}
+              toggle={toggleNotify}
             />
+          </ScrollView>
+        </TabPager>
+        </Animated.View>
+        {shownAlerts && (
+          <Animated.View
+            {...(Platform.OS !== "web" ? alertsSwipe.panHandlers : {})}
+            pointerEvents={tab === "alerts" ? "auto" : "none"}
+            style={{
+              position: "absolute",
+              inset: 0,
+              backgroundColor: C.paper,
+              transform: [{ translateX: alertsX }],
+            }}
+          >
             <ScrollView
-              ref={settingsScrollRef}
+              ref={alertsScrollRef}
               nestedScrollEnabled
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
               style={tabScrollStyle}
               contentContainerStyle={tabScrollContent}
             >
-              <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
-                <T size={27} w="900">
-                  {titleMap.settings}
-                </T>
-              </View>
-              <SettingsPage
-                s={s}
-                count={liveItems.length}
-                open={openConfig}
-                availableUpdate={availableUpdate}
-                toggle={toggleNotify}
-              />
-            </ScrollView>
-          </TabPager>
-          </Animated.View>
-          {shownAlerts && (
-            <Animated.View
-              {...(Platform.OS !== "web" ? alertsSwipe.panHandlers : {})}
-              pointerEvents={tab === "alerts" ? "auto" : "none"}
-              style={{
-                position: "absolute",
-                inset: 0,
-                backgroundColor: C.paper,
-                transform: [{ translateX: alertsX }],
-              }}
-            >
-              <ScrollView
-                ref={alertsScrollRef}
-                nestedScrollEnabled
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                style={tabScrollStyle}
-                contentContainerStyle={tabScrollContent}
+              <View
+                style={[between, { marginVertical: 12, marginBottom: 20 }]}
               >
-                <View
-                  style={[between, { marginVertical: 12, marginBottom: 20 }]}
+                <T size={27} w="900">
+                  {titleMap.alerts}
+                </T>
+                <Circle
+                  label="返回首页"
+                  onPress={() => go(mainTabRef.current)}
                 >
-                  <T size={27} w="900">
-                    {titleMap.alerts}
-                  </T>
-                  <Circle
-                    label="返回首页"
-                    onPress={() => go(mainTabRef.current)}
-                  >
-                    <ArrowLeft size={17} />
-                  </Circle>
+                  <ArrowLeft size={17} />
+                </Circle>
+              </View>
+              <View style={{ gap: 18 }}>
+                <View style={[row, { gap: 7 }]}>
+                  {[
+                    ["all", "全部"],
+                    ["expiry", "即将到期"],
+                    ["stock", "需要补货"],
+                  ].map(([id, label]) => (
+                    <Chip
+                      key={id}
+                      title={label}
+                      active={alertType === id}
+                      onPress={() => setAlert(id)}
+                    />
+                  ))}
                 </View>
-                <View style={{ gap: 18 }}>
-                  <View style={[row, { gap: 7 }]}>
-                    {[
-                      ["all", "全部"],
-                      ["expiry", "即将到期"],
-                      ["stock", "需要补货"],
-                    ].map(([id, label]) => (
-                      <Chip
-                        key={id}
-                        title={label}
-                        active={alertType === id}
-                        onPress={() => setAlert(id)}
-                      />
-                    ))}
+                {alertType !== "stock" && (
+                  <View>
+                    <H title={"即将到期 · " + expiry.length} />
+                    <ItemList
+                      items={expiry}
+                      days={s.days}
+                      onItem={detail}
+                      empty={"未来 " + s.days + " 天没有到期物品"}
+                    />
                   </View>
-                  {alertType !== "stock" && (
-                    <View>
-                      <H title={"即将到期 · " + expiry.length} />
-                      <ItemList
-                        items={expiry}
-                        days={s.days}
-                        onItem={detail}
-                        empty={"未来 " + s.days + " 天没有到期物品"}
-                      />
-                    </View>
-                  )}
-                  {alertType !== "expiry" && (
-                    <View>
-                      <H title={"需要补货 · " + low.length} />
-                      <ItemList
-                        items={low}
-                        days={s.days}
-                        onItem={detail}
-                        empty="所有物品的库存都高于补货线"
-                      />
-                    </View>
-                  )}
-                </View>
-              </ScrollView>
-            </Animated.View>
-          )}
-        </View>
-      )}
+                )}
+                {alertType !== "expiry" && (
+                  <View>
+                    <H title={"需要补货 · " + low.length} />
+                    <ItemList
+                      items={low}
+                      days={s.days}
+                      onItem={detail}
+                      empty="所有物品的库存都高于补货线"
+                    />
+                  </View>
+                )}
+              </View>
+            </ScrollView>
+          </Animated.View>
+        )}
+      </View>
       <View
         style={{
           ...row,
@@ -1435,18 +1444,17 @@ export default function App() {
                 if (scanError) scanErr("");
               }}
               onSubmitManual={() => void onCode(barcode)}
-              providerLabel={
+              onOpenProvider={
                 hasDomesticBarcodeConfig(s)
-                  ? barcodeProviderLabel[s.barcodeProvider]
-                  : "开源库"
+                  ? undefined
+                  : () => {
+                      scanSession.current++;
+                      scanBusyRef.current = false;
+                      setScanBusy(false);
+                      backScan(true);
+                      setModal("barcode");
+                    }
               }
-              onOpenProvider={() => {
-                scanSession.current++;
-                scanBusyRef.current = false;
-                setScanBusy(false);
-                backScan(true);
-                setModal("barcode");
-              }}
               desktop={desktop}
             />
           </KeyboardLift>
@@ -1572,9 +1580,11 @@ export default function App() {
               )}
               {shownModal === "ai" && (
                 <View style={{ gap: 14 }}>
-                  <T style={ss.hint}>
-                    拍下包装正面，识别名称、单位和可见的到期日。保存前可以逐项修改。
-                  </T>
+                  {!aiConfigured && (
+                    <T style={ss.hint}>
+                      拍下包装正面，识别名称、单位和可见的到期日。保存前可以逐项修改。
+                    </T>
+                  )}
                   {photo && (
                     <Image
                       source={{
@@ -1614,25 +1624,12 @@ export default function App() {
                     })}
                   </View>
                   {!!aiErr && <T color={C.red}>{aiErr}</T>}
-                  {s.aiKey ? (
-                    <>
-                      <T
-                        size={12}
-                        color={C.muted}
-                        style={
-                          Platform.OS === "web"
-                            ? ({ overflowWrap: "anywhere" } as TextStyle)
-                            : undefined
-                        }
-                      >
-                        所选照片将发送至 {s.aiUrl}
-                      </T>
-                      <Primary
-                        label={working ? "正在识别…" : "发送照片并识别"}
-                        disabled={!photo || working}
-                        onPress={recognize}
-                      />
-                    </>
+                  {aiConfigured ? (
+                    <Primary
+                      label={working ? "正在识别…" : "发送照片并识别"}
+                      disabled={!photo || working}
+                      onPress={recognize}
+                    />
                   ) : (
                     <Primary
                       label="配置 AI 识别服务"
