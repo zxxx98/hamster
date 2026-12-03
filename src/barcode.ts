@@ -1,4 +1,3 @@
-import { Platform } from "react-native";
 import { Settings, hasDomesticBarcodeConfig } from "./model";
 
 export type BarcodeProduct = {
@@ -208,10 +207,9 @@ async function queryOpenFactsHost(
   const url =
     `https://${host}/api/v2/product/${encodeURIComponent(code)}.json` +
     `?fields=product_name,product_name_zh,generic_name_zh,brands,quantity,image_front_small_url`;
-  const init: RequestInit | undefined =
-    Platform.OS !== "web"
-      ? { headers: { "User-Agent": "WUBU/1.0 (Home Inventory)" } }
-      : undefined;
+  const init: RequestInit = {
+    headers: { "User-Agent": "WUBU/1.0 (Home Inventory)" },
+  };
   const { ok, data } = await timedJson(url, init);
   if (!ok || data?.status !== 1 || !data?.product) return null;
   const p = data.product as Record<string, any>;

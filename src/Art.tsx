@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from "react";
-import { Image, Platform, View } from "react-native";
+import { Image, View } from "react-native";
 import { SvgUri, SvgXml } from "react-native-svg";
+import { assetLocalUri, subscribeAssetReady } from "./assets";
 import { DayPeriod } from "./model";
 import { iconUrl, isValidIconId } from "./icons";
 
@@ -373,18 +374,7 @@ export const OnlineIcon = memo(function OnlineIcon({
   size?: number;
   onError?: () => void;
 }) {
-  const uri = iconUrl(id);
-  if (Platform.OS === "web") {
-    return (
-      <Image
-        source={{ uri }}
-        resizeMode="contain"
-        onError={onError}
-        style={{ width: size, height: size }}
-      />
-    );
-  }
-  return <SvgUri uri={uri} width={size} height={size} onError={onError} />;
+  return <SvgUri uri={iconUrl(id)} width={size} height={size} onError={onError} />;
 });
 
 export const ItemVisual = memo(
@@ -393,16 +383,36 @@ export const ItemVisual = memo(
     size = 48,
     radius = 10,
   }: {
-    item: { kind?: string; icon?: string; image?: string };
+    item: {
+      kind?: string;
+      icon?: string;
+      imageAssetId?: string;
+      imageUrl?: string;
+    };
     size?: number;
     radius?: number;
   }) {
     const [imgErr, setImgErr] = useState(false);
     const [iconErr, setIconErr] = useState(false);
+    const [assetTick, setAssetTick] = useState(0);
+
+    const imageUri = item.imageAssetId
+      ? assetLocalUri(item.imageAssetId)
+      : item.imageUrl || "";
 
     useEffect(() => {
       setImgErr(false);
-    }, [item.image]);
+    }, [imageUri]);
+
+    useEffect(() => {
+      if (!item.imageAssetId) return;
+      return subscribeAssetReady((readyId) => {
+        if (readyId === item.imageAssetId) {
+          setImgErr(false);
+          setAssetTick((n) => n + 1);
+        }
+      });
+    }, [item.imageAssetId]);
 
     useEffect(() => {
       setIconErr(false);
@@ -410,7 +420,7 @@ export const ItemVisual = memo(
 
     const bg = artColors[item.kind || "box"] || artColors.box;
 
-    if (item.image && !imgErr) {
+    if (imageUri && !imgErr) {
       return (
         <View
           style={{
@@ -422,7 +432,8 @@ export const ItemVisual = memo(
           }}
         >
           <Image
-            source={{ uri: item.image }}
+            key={imageUri + ":" + assetTick}
+            source={{ uri: imageUri }}
             resizeMode="cover"
             onError={() => setImgErr(true)}
             style={{ width: size, height: size }}
@@ -472,7 +483,8 @@ export const ItemVisual = memo(
     prev.radius === next.radius &&
     prev.item.kind === next.item.kind &&
     prev.item.icon === next.item.icon &&
-    prev.item.image === next.item.image,
+    prev.item.imageAssetId === next.item.imageAssetId &&
+    prev.item.imageUrl === next.item.imageUrl,
 );
 
 const brandMarkXml =

@@ -1,13 +1,44 @@
-import { Sha256 } from "@aws-crypto/sha256-js";
-import { encode } from "base-64";
 import {
   Item,
+  PresetTagRecord,
   Settings,
-  merge,
+  SpaceRecord,
   normalizeNote,
   normalizeTags,
-  validateList,
 } from "./model";
+
+export type PullDeltaResponse = {
+  cursor: number;
+  hasMore: boolean;
+  items: Item[];
+  spaces: SpaceRecord[];
+  presetTags: PresetTagRecord[];
+};
+
+export type PushDeltaItem = Item & { baseServerSeq: number };
+export type PushDeltaSpace = SpaceRecord & { baseServerSeq: number };
+export type PushDeltaPresetTag = PresetTagRecord & { baseServerSeq: number };
+export type PushDeltaRequest = {
+  items: PushDeltaItem[];
+  spaces: PushDeltaSpace[];
+  presetTags: PushDeltaPresetTag[];
+};
+export type PushDeltaResponse = {
+  cursor: number;
+  accepted: { items: string[]; spaces: string[]; presetTags: string[] };
+  conflicts: {
+    items: Item[];
+    spaces: SpaceRecord[];
+    presetTags: PresetTagRecord[];
+  };
+};
+export type AssetUploadUrlResponse =
+  | { exists: true }
+  | { exists: false; uploadUrl: string; headers?: Record<string, string> };
+export type AssetDownloadUrlsResponse = {
+  urls: Record<string, string>;
+};
+
 async function timedFetch(
   url: string,
   options: RequestInit,
@@ -35,113 +66,7 @@ async function timedFetch(
     externalSignal?.removeEventListener("abort", onExternalAbort);
   }
 }
-const hex = (b: Uint8Array) =>
-  Array.from(b, (n) => n.toString(16).padStart(2, "0")).join("");
-async function hash(s: string, key?: Uint8Array | string) {
-  const h = new Sha256(key);
-  h.update(s);
-  return h.digest();
-}
-const escapePart = (s: string) =>
-  encodeURIComponent(s).replace(
-    /[!'()*]/g,
-    (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase(),
-  );
-async function request(
-  s: Settings,
-  method: string,
-  body = "",
-  condition: Record<string, string> = {},
-) {
-  const u = new URL(s.url.trim());
-  if (u.protocol !== "https:") throw Error("请使用 HTTPS 远端文件地址");
-  if (u.search || u.hash) throw Error("请输入不含查询参数的远端文件地址");
-  const headers: Record<string, string> = { ...condition };
-  if (s.syncType === "WebDAV") {
-    if (s.username)
-      headers.Authorization =
-        "Basic " +
-        encode(unescape(encodeURIComponent(s.username + ":" + s.password)));
-  } else {
-    if (!s.access || !s.secret) throw Error("请填写 R2 访问密钥");
-    const timestamp = new Date().toISOString().replace(/[:-]|\.\d{3}/g, ""),
-      day = timestamp.slice(0, 8),
-      digest = hex(await hash(body));
-    headers["x-amz-date"] = timestamp;
-    headers["x-amz-content-sha256"] = digest;
-    const normalized = { ...headers, host: u.host },
-      keys = Object.keys(normalized).sort() as (keyof typeof normalized)[];
-    const signed = keys.join(";"),
-      scope = day + "/auto/s3/aws4_request";
-    const path = u.pathname
-      .split("/")
-      .map((p) => escapePart(decodeURIComponent(p)))
-      .join("/");
-    const canonical = [
-      method,
-      path,
-      "",
-      keys.map((k) => k + ":" + normalized[k] + "\n").join(""),
-      signed,
-      digest,
-    ].join("\n");
-    let key = await hash(day, "AWS4" + s.secret);
-    for (const part of ["auto", "s3", "aws4_request"])
-      key = await hash(part, key);
-    const sig = hex(
-      await hash(
-        ["AWS4-HMAC-SHA256", timestamp, scope, hex(await hash(canonical))].join(
-          "\n",
-        ),
-        key,
-      ),
-    );
-    headers.Authorization =
-      "AWS4-HMAC-SHA256 Credential=" +
-      s.access +
-      "/" +
-      scope +
-      ", SignedHeaders=" +
-      signed +
-      ", Signature=" +
-      sig;
-  }
-  return timedFetch(
-    u.toString(),
-    { method, headers, body: method === "PUT" ? body : undefined },
-    25000,
-  );
-}
-export async function syncItems(local: Item[], s: Settings) {
-  if (!s.url.trim()) throw Error("请填写远端 JSON 文件的完整地址");
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const get = await request(s, "GET");
-    let records: Item[] = local;
-    const condition: Record<string, string> = {};
-    if (get.ok) {
-      const backup = await get.json();
-      if (backup.version !== 1 || !validateList(backup.items))
-        throw Error("远端文件格式不匹配，已保留两端数据");
-      records = merge(local, backup.items);
-      const etag = get.headers.get("etag");
-      if (etag) condition["if-match"] = etag;
-      else
-        throw Error(
-          "远端需提供 ETag 才能安全合并。浏览器预览需要通过 CORS 暴露 ETag。",
-        );
-    } else if (get.status === 404) condition["if-none-match"] = "*";
-    else throw Error("读取失败（HTTP " + get.status + "）");
-    const put = await request(
-      s,
-      "PUT",
-      JSON.stringify({ version: 1, items: records }),
-      condition,
-    );
-    if (put.ok) return records;
-    if (put.status !== 412) throw Error("写入失败（HTTP " + put.status + "）");
-  }
-  throw Error("远端内容正在变动，请稍后再次同步");
-}
+
 export async function identify(
   photo: { base64: string; mime: string },
   s: Settings,
@@ -217,6 +142,7 @@ export async function identify(
     note: normalizeNote(out.note),
   };
 }
+
 export async function suggestItemNote(
   name: string,
   s: Settings,

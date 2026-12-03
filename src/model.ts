@@ -23,10 +23,38 @@ export type Item = {
   tags?: string[];
   note?: string;
   icon?: string;
-  image?: string;
+  imageAssetId: string;
+  imageUrl: string;
   barcode: string;
   updated: number;
   deleted?: boolean;
+  serverSeq?: number;
+  dirty?: boolean;
+};
+export type SpaceRecord = {
+  name: string;
+  places: string[];
+  sortOrder: number;
+  updated: number;
+  deleted?: boolean;
+  serverSeq?: number;
+  dirty?: boolean;
+};
+export type PresetTagRecord = {
+  name: string;
+  sortOrder: number;
+  updated: number;
+  deleted?: boolean;
+  serverSeq?: number;
+  dirty?: boolean;
+};
+export type AssetRecord = {
+  assetId: string;
+  mime: string;
+  byteSize: number;
+  localUri: string;
+  uploaded: boolean;
+  createdAt: number;
 };
 export type BarcodeProvider = "open" | "mxnzp" | "custom";
 export const barcodeProviderLabel: Record<BarcodeProvider, string> = {
@@ -37,18 +65,9 @@ export const barcodeProviderLabel: Record<BarcodeProvider, string> = {
 export type Settings = {
   notify: boolean;
   days: number;
-  syncType: "WebDAV" | "R2";
-  url: string;
-  username: string;
-  password: string;
-  access: string;
-  secret: string;
   aiUrl: string;
   aiKey: string;
   model: string;
-  lastSync: string;
-  autoSync: boolean;
-  spacePlaces: Record<string, string[]>;
   barcodeProvider: BarcodeProvider;
   barcodeAppId: string;
   barcodeKey: string;
@@ -65,50 +84,23 @@ export const defaultSpacePlaces: Record<string, string[]> = {
   储藏室: ["置物架上层"],
   玄关: ["鞋柜抽屉"],
 };
-export function normalizeSpacePlaces(raw: unknown): Record<string, string[]> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return Object.fromEntries(
-      Object.entries(defaultSpacePlaces).map(([k, v]) => [k, [...v]]),
-    );
-  }
-  const out: Record<string, string[]> = {};
-  for (const [rawKey, rawVal] of Object.entries(raw)) {
-    const key = rawKey.trim();
-    if (!key) continue;
-    const list = Array.isArray(rawVal)
-      ? [
-          ...new Set(
-            rawVal
-              .filter((x): x is string => typeof x === "string")
-              .map((x) => x.trim())
-              .filter(Boolean),
-          ),
-        ]
-      : [];
-    out[key] = list;
-  }
-  if (!Object.keys(out).length) {
-    return Object.fromEntries(
-      Object.entries(defaultSpacePlaces).map(([k, v]) => [k, [...v]]),
-    );
-  }
-  return out;
+export function normalizePlaces(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [
+    ...new Set(
+      raw
+        .filter((x): x is string => typeof x === "string")
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  ];
 }
 export const defaults: Settings = {
   notify: false,
   days: 7,
-  syncType: "WebDAV",
-  url: "",
-  username: "",
-  password: "",
-  access: "",
-  secret: "",
   aiUrl: "https://api.openai.com/v1",
   aiKey: "",
   model: "gpt-4o-mini",
-  lastSync: "",
-  autoSync: false,
-  spacePlaces: defaultSpacePlaces,
   barcodeProvider: "open",
   barcodeAppId: "",
   barcodeKey: "",
@@ -172,37 +164,44 @@ export function sanitizeUpdateSettings(s: Settings): Settings {
       typeof s.skippedVersion === "string" ? s.skippedVersion.trim() : "",
   };
 }
-export function hasSyncConfig(
-  s: Pick<Settings, "syncType" | "url" | "access" | "secret">,
-): boolean {
-  if (!s.url.trim().startsWith("https://")) return false;
-  return s.syncType === "R2"
-    ? Boolean(s.access.trim() && s.secret.trim())
-    : true;
-}
-export function sanitizeSyncSettings(s: Settings): Settings {
-  const cleaned: Settings =
-    s.syncType === "WebDAV"
-      ? {
-          ...s,
-          url: s.url.trim(),
-          username: s.username.trim(),
-          access: "",
-          secret: "",
-        }
-      : {
-          ...s,
-          url: s.url.trim(),
-          access: s.access.trim(),
-          username: "",
-          password: "",
-        };
-  if (!hasSyncConfig(cleaned)) {
-    return { ...cleaned, autoSync: false };
+export function sanitizeSettings(raw: unknown): Settings {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...defaults };
   }
-  return cleaned;
+  const r = raw as Record<string, unknown>;
+  const days =
+    typeof r.days === "number" &&
+    Number.isSafeInteger(r.days) &&
+    r.days >= 1 &&
+    r.days <= 365
+      ? r.days
+      : defaults.days;
+  const aiUrlRaw = typeof r.aiUrl === "string" ? r.aiUrl.trim() : "";
+  const base: Settings = {
+    notify: typeof r.notify === "boolean" ? r.notify : defaults.notify,
+    days,
+    aiUrl: aiUrlRaw.startsWith("https://") ? aiUrlRaw : defaults.aiUrl,
+    aiKey: typeof r.aiKey === "string" ? r.aiKey.trim() : defaults.aiKey,
+    model:
+      typeof r.model === "string" && r.model.trim()
+        ? r.model.trim()
+        : defaults.model,
+    barcodeProvider:
+      typeof r.barcodeProvider === "string"
+        ? (r.barcodeProvider as BarcodeProvider)
+        : defaults.barcodeProvider,
+    barcodeAppId: typeof r.barcodeAppId === "string" ? r.barcodeAppId : "",
+    barcodeKey: typeof r.barcodeKey === "string" ? r.barcodeKey : "",
+    barcodeUrl: typeof r.barcodeUrl === "string" ? r.barcodeUrl : "",
+    autoUpdate:
+      typeof r.autoUpdate === "boolean" ? r.autoUpdate : defaults.autoUpdate,
+    updateMirror: typeof r.updateMirror === "string" ? r.updateMirror : "",
+    skippedVersion:
+      typeof r.skippedVersion === "string" ? r.skippedVersion : "",
+  };
+  return sanitizeUpdateSettings(sanitizeBarcodeSettings(base));
 }
-export type ServiceId = "sync" | "barcode" | "configAI";
+export type ServiceId = "barcode" | "configAI";
 export function hasAIConfig(
   s: Pick<Settings, "aiKey" | "model" | "aiUrl">,
 ): boolean {
@@ -211,27 +210,15 @@ export function hasAIConfig(
   );
 }
 export function getServiceSummary(s: Settings) {
-  const syncReady = hasSyncConfig(s);
   const barcodeReady = hasDomesticBarcodeConfig(s);
   const aiReady = hasAIConfig(s);
   const parts: string[] = [];
-  if (syncReady) parts.push(s.autoSync ? "自动同步" : "手动同步");
   if (barcodeReady) {
     parts.push(s.barcodeProvider === "mxnzp" ? "国内条码库" : "自定义条码库");
   }
   if (aiReady) parts.push("AI 识别");
-  const configuredCount =
-    Number(syncReady) + Number(barcodeReady) + Number(aiReady);
+  const configuredCount = Number(barcodeReady) + Number(aiReady);
   return {
-    sync: {
-      ready: syncReady,
-      status: syncReady
-        ? `${s.syncType} · ${s.autoSync ? "自动" : "手动"}`
-        : "未开启",
-      detail: syncReady
-        ? `${s.syncType} · ${s.autoSync ? "已开启自动同步" : "手动同步"}${s.lastSync ? " · " + s.lastSync : ""}`
-        : "WebDAV 或 Cloudflare R2",
-    },
     barcode: {
       ready: barcodeReady,
       status: barcodeReady
@@ -251,7 +238,7 @@ export function getServiceSummary(s: Settings) {
     configuredCount,
     summary: configuredCount
       ? "已配置 " + parts.join(" · ")
-      : "同步、条码库与 AI 识别 · 默认基础模式",
+      : "条码库与 AI 识别 · 默认基础模式",
   };
 }
 export const rooms = ["厨房", "卫生间", "客厅", "卧室", "储藏室", "玄关"];
@@ -369,125 +356,114 @@ export const newItem = (defaultRoom = "厨房"): Item => ({
   tags: [],
   note: "",
   icon: "",
-  image: "",
+  imageAssetId: "",
+  imageUrl: "",
   barcode: "",
   updated: Date.now(),
+  serverSeq: 0,
+  dirty: true,
 });
-export function seed(): Item[] {
-  const rows: [
-    string,
-    string,
-    string,
-    number,
-    string,
-    number,
-    number,
-    string,
-    string[],
-    string,
-  ][] = [
-    ["每日鲜牛奶", "厨房", "冰箱冷藏层", 2, "盒", 0, 3, "milk", ["食品", "常备"], "开封后需冷藏并尽快饮用"],
-    ["原木抽纸", "客厅", "电视柜下层", 1, "包", 2, 0, "tissue", ["日用", "常备", "囤货"], ""],
-    ["特级初榨橄榄油", "厨房", "调味品柜", 1, "瓶", 0, 120, "oil", ["食品"], ""],
-    ["燕麦酸奶", "厨房", "冰箱冷藏层", 4, "杯", 0, 5, "milk", ["食品"], ""],
-    ["氨基酸洗手液", "卫生间", "洗手台下", 1, "瓶", 1, 0, "soap", ["日用", "清洁"], ""],
-    [
-      "维生素 C",
-      "卧室",
-      "床头柜",
-      1,
-      "瓶",
-      0,
-      7,
-      "med",
-      ["药品", "常备"],
-      "补充维生素C，辅助缓解感冒期免疫力下降、口腔溃疡；成人每日1片，温水送服",
-    ],
-    ["厨房纸巾", "厨房", "水槽下柜", 3, "卷", 1, 0, "tissue", ["日用", "清洁"], ""],
-    ["换季收纳袋", "储藏室", "置物架上层", 5, "个", 1, 0, "box", ["日用", "换季"], ""],
-    ["备用口罩", "玄关", "鞋柜抽屉", 10, "只", 3, 0, "box", ["日用", "应急"], ""],
-    ["洗衣液", "卫生间", "洗衣机旁", 2, "瓶", 0, 180, "soap", ["清洁", "囤货"], ""],
-    ["碱性电池", "客厅", "电视柜抽屉", 8, "节", 2, 0, "box", ["日用", "应急"], "5号 AA，适用于遥控器、挂钟"],
-    [
-      "急救敷贴",
-      "卧室",
-      "药箱",
-      9,
-      "片",
-      2,
-      280,
-      "med",
-      ["药品", "应急"],
-      "用于小面积擦伤、割伤、破皮等轻微外伤止血与创面保护；清洁伤口后贴敷，每日更换",
-    ],
-  ];
-  return rows.map(([name, room, place, quantity, unit, min, days, kind, tags, note], i) => {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    return {
-      ...newItem(),
-      id: "wubu-sample-" + i,
-      name,
-      room,
-      place,
-      quantity,
-      unit,
-      min,
-      expiry: days ? localDate(d) : "",
-      kind,
-      tags,
-      note,
-      updated: Date.now() - i * 60000,
-    };
-  });
-}
 export function validDate(s: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const date = new Date(s + "T12:00:00Z");
   return !isNaN(+date) && date.toISOString().slice(0, 10) === s;
 }
-export function validateList(x: unknown): x is Item[] {
+export function isValidAssetId(x: unknown): x is string {
+  return typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
+}
+export function isValidHttpsUrl(x: unknown): x is string {
+  return typeof x === "string" && x.startsWith("https://");
+}
+export function validateItem(x: unknown): x is Item {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+  const r = x as Record<string, unknown>;
   return (
-    Array.isArray(x) &&
-    x.every(
-      (r) =>
-        r &&
-        [
-          "id",
-          "name",
-          "room",
-          "place",
-          "unit",
-          "expiry",
-          "kind",
-          "barcode",
-        ].every((k) => typeof r[k] === "string") &&
-        Number.isSafeInteger(r.quantity) &&
-        r.quantity >= 0 &&
-        Number.isSafeInteger(r.min) &&
-        r.min >= 0 &&
-        Number.isFinite(r.updated) &&
-        (!r.expiry || validDate(r.expiry)) &&
-        (!("icon" in r) || typeof r.icon === "string") &&
-        (!("note" in r) || r.note === undefined || typeof r.note === "string") &&
-        (!("tags" in r) ||
-          r.tags === undefined ||
-          (Array.isArray(r.tags) &&
-            r.tags.every((t: unknown) => typeof t === "string"))) &&
-        (!("image" in r) ||
-          (typeof r.image === "string" &&
-            (!r.image ||
-              r.image.startsWith("data:image/") ||
-              r.image.startsWith("https://")))) &&
-        (!("deleted" in r) || typeof r.deleted === "boolean"),
-    )
+    [
+      "id",
+      "name",
+      "room",
+      "place",
+      "unit",
+      "expiry",
+      "kind",
+      "barcode",
+      "imageAssetId",
+      "imageUrl",
+    ].every((k) => typeof r[k] === "string") &&
+    Number.isSafeInteger(r.quantity) &&
+    (r.quantity as number) >= 0 &&
+    Number.isSafeInteger(r.min) &&
+    (r.min as number) >= 0 &&
+    Number.isFinite(r.updated) &&
+    (!r.expiry || validDate(r.expiry as string)) &&
+    (!r.imageAssetId || isValidAssetId(r.imageAssetId)) &&
+    (!r.imageUrl || isValidHttpsUrl(r.imageUrl)) &&
+    (!("icon" in r) || r.icon === undefined || typeof r.icon === "string") &&
+    (!("note" in r) || r.note === undefined || typeof r.note === "string") &&
+    (!("tags" in r) ||
+      r.tags === undefined ||
+      (Array.isArray(r.tags) &&
+        r.tags.every((t: unknown) => typeof t === "string"))) &&
+    (!("deleted" in r) || typeof r.deleted === "boolean") &&
+    (!("serverSeq" in r) ||
+      r.serverSeq === undefined ||
+      (Number.isSafeInteger(r.serverSeq) && (r.serverSeq as number) >= 0)) &&
+    (!("dirty" in r) || typeof r.dirty === "boolean")
   );
 }
-export function merge(local: Item[], remote: Item[]) {
-  const byId = new Map(local.map((x) => [x.id, x]));
-  for (const r of remote) {
-    const l = byId.get(r.id);
-    if (!l || r.updated > l.updated) byId.set(r.id, r);
+export function validateSpaceRecord(x: unknown): x is SpaceRecord {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+  const r = x as Record<string, unknown>;
+  return (
+    typeof r.name === "string" &&
+    r.name.trim().length > 0 &&
+    Array.isArray(r.places) &&
+    r.places.every((p: unknown) => typeof p === "string") &&
+    Number.isSafeInteger(r.sortOrder) &&
+    (r.sortOrder as number) >= 0 &&
+    Number.isFinite(r.updated) &&
+    (!("deleted" in r) || typeof r.deleted === "boolean") &&
+    (!("serverSeq" in r) ||
+      r.serverSeq === undefined ||
+      (Number.isSafeInteger(r.serverSeq) && (r.serverSeq as number) >= 0)) &&
+    (!("dirty" in r) || typeof r.dirty === "boolean")
+  );
+}
+export function validatePresetTagRecord(x: unknown): x is PresetTagRecord {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+  const r = x as Record<string, unknown>;
+  return (
+    typeof r.name === "string" &&
+    r.name.trim().length > 0 &&
+    Number.isSafeInteger(r.sortOrder) &&
+    (r.sortOrder as number) >= 0 &&
+    Number.isFinite(r.updated) &&
+    (!("deleted" in r) || typeof r.deleted === "boolean") &&
+    (!("serverSeq" in r) ||
+      r.serverSeq === undefined ||
+      (Number.isSafeInteger(r.serverSeq) && (r.serverSeq as number) >= 0)) &&
+    (!("dirty" in r) || typeof r.dirty === "boolean")
+  );
+}
+export function spacesToMap(spaces: SpaceRecord[]): Record<string, string[]> {
+  const sorted = [...spaces]
+    .filter((s) => !s.deleted)
+    .sort(
+      (a, b) =>
+        a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "zh-CN"),
+    );
+  const out: Record<string, string[]> = {};
+  for (const s of sorted) {
+    out[s.name] = [...s.places];
   }
-  return [...byId.values()];
+  return out;
+}
+export function presetTagsToList(tags: PresetTagRecord[]): string[] {
+  const sorted = [...tags]
+    .filter((t) => !t.deleted)
+    .sort(
+      (a, b) =>
+        a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "zh-CN"),
+    );
+  return normalizeTags(sorted.map((t) => t.name));
 }

@@ -5,7 +5,6 @@ import {
   Pressable,
   TextInput,
   StyleSheet,
-  Platform,
   TextStyle,
   ViewStyle,
 } from "react-native";
@@ -34,10 +33,7 @@ export const box: ViewStyle = {
   borderColor: C.line,
   borderRadius: 13,
 };
-export const font =
-  Platform.OS === "web"
-    ? 'Inter, "Wubu Sans", "PingFang SC", "Microsoft YaHei", sans-serif'
-    : undefined;
+export const font: string | undefined = undefined;
 export function T({
   children,
   size = 14,

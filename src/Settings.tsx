@@ -2,7 +2,6 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Switch, View } from "react-native";
 import {
   Bell,
-  RefreshCw,
   Sparkles,
   HardDrive,
   ChevronRight,
@@ -37,11 +36,9 @@ import {
   TagOp,
   applyTagOps,
   getServiceSummary,
-  hasSyncConfig,
   normalizeTag,
   normalizeTags,
   sanitizeBarcodeSettings,
-  sanitizeSyncSettings,
   sanitizeUpdateSettings,
 } from "./model";
 import {
@@ -57,6 +54,7 @@ import {
 } from "./updater";
 type Props = {
   s: Settings;
+  spacePlaces: Record<string, string[]>;
   open: (f: "days" | "spaces" | "tags" | "services" | "update") => void;
   toggle: () => void;
   count: number;
@@ -146,6 +144,7 @@ function SettingsGroup({
 }
 export const SettingsPage = memo(function SettingsPage({
   s,
+  spacePlaces,
   open,
   toggle,
   count,
@@ -153,13 +152,13 @@ export const SettingsPage = memo(function SettingsPage({
   taggedItemCount,
   availableUpdate,
 }: Props) {
-  const spaceNames = Object.keys(s.spacePlaces);
+  const spaceNames = Object.keys(spacePlaces);
   const services = getServiceSummary(s);
   const dailyRows: SettingsRow[] = [
     {
       icon: MapPin,
       label: "空间与位置",
-      sub: `${spaceNames.length} 个空间 · ${Object.values(s.spacePlaces).reduce((sum, list) => sum + list.length, 0)} 个常用位置`,
+      sub: `${spaceNames.length} 个空间 · ${Object.values(spacePlaces).reduce((sum, list) => sum + list.length, 0)} 个常用位置`,
       fn: () => open("spaces"),
     },
     {
@@ -239,20 +238,12 @@ export function ServiceConfig({
   const services = getServiceSummary(s);
   const items: {
     id: ServiceId;
-    icon: typeof RefreshCw;
+    icon: typeof ScanBarcode;
     label: string;
     sub: string;
     status: string;
     ready: boolean;
   }[] = [
-    {
-      id: "sync",
-      icon: RefreshCw,
-      label: "远端同步",
-      sub: services.sync.detail,
-      status: services.sync.status,
-      ready: services.sync.ready,
-    },
     {
       id: "barcode",
       icon: ScanBarcode,
@@ -322,245 +313,54 @@ export function ServiceConfig({
     </View>
   );
 }
-export function ConfigForm({
+export function AIConfig({
   s,
-  type,
   onSave,
-  onSync,
 }: {
   s: Settings;
-  type: "sync" | "configAI";
   onSave: (v: Settings) => void;
-  onSync: (v: Settings) => Promise<void>;
 }) {
-  const alreadyConfigured = hasSyncConfig(s);
-  const [v, set] = useState<Settings>(() => ({
-      ...s,
-      autoSync: alreadyConfigured ? s.autoSync : true,
-    })),
-    [busy, loading] = useState(false),
+  const [v, set] = useState<Settings>(() => ({ ...s })),
     [error, err] = useState("");
   const put = (k: keyof Settings, x: string) => set((a) => ({ ...a, [k]: x }));
-  const ai = type === "configAI";
-  function switchSyncType(next: "WebDAV" | "R2") {
-    if (next === v.syncType) return;
-    err("");
-    set((a) => ({
-      ...a,
-      syncType: next,
-      url: "",
-      username: "",
-      password: "",
-      access: "",
-      secret: "",
-      lastSync: "",
-      autoSync: true,
-    }));
-  }
   function saveAI() {
-    if (
-      !v.aiUrl.startsWith("https://") ||
-      !v.model.trim() ||
-      !v.aiKey.trim()
-    )
+    const aiUrl = v.aiUrl.trim();
+    const model = v.model.trim();
+    const aiKey = v.aiKey.trim();
+    if (!aiUrl.startsWith("https://") || !model || !aiKey)
       return err("请填写 HTTPS 服务地址、模型名称和密钥");
-    onSave(v);
-  }
-  function saveSyncOnly() {
-    const cleaned = sanitizeSyncSettings(v);
-    const hasAnyInput = Boolean(
-      cleaned.url ||
-        cleaned.username ||
-        cleaned.password ||
-        cleaned.access ||
-        cleaned.secret,
-    );
-    if (!hasSyncConfig(cleaned) && hasAnyInput) {
-      return err("请填写完整的 HTTPS 地址和凭据，或留空以关闭同步");
-    }
     err("");
-    onSave(hasSyncConfig(cleaned) ? cleaned : { ...cleaned, lastSync: "" });
-  }
-  function clearSync() {
-    err("");
-    onSave({
-      ...v,
-      url: "",
-      username: "",
-      password: "",
-      access: "",
-      secret: "",
-      lastSync: "",
-      autoSync: false,
-    });
+    onSave({ ...v, aiUrl, model, aiKey });
   }
   return (
     <View style={{ gap: 15 }}>
-      {ai ? (
-        <>
-          <T style={ss.hint}>
-            使用兼容 OpenAI
-            的视觉服务。仅在你确认识别时，将选中的照片发送到该服务。
-          </T>
-          <Field
-            label="服务地址"
-            value={v.aiUrl}
-            onChange={(t) => put("aiUrl", t)}
-          />
-          <Field
-            label="视觉模型"
-            value={v.model}
-            onChange={(t) => put("model", t)}
-          />
-          <Field
-            label="API 密钥"
-            placeholder="输入密钥"
-            value={v.aiKey}
-            password
-            onChange={(t) => put("aiKey", t)}
-          />
-        </>
-      ) : (
-        <>
-          <View style={[row, { gap: 8 }]}>
-            {(["WebDAV", "R2"] as const).map((x) => (
-              <Chip
-                key={x}
-                title={x}
-                active={v.syncType === x}
-                onPress={() => switchSyncType(x)}
-              />
-            ))}
-          </View>
-          <T style={ss.hint}>
-            同步时按物品合并，保留较新的修改。WebDAV 与 Cloudflare R2 仅支持二选一配置，切换方式会清空另一种配置。
-          </T>
-          <Field
-            label="远端文件地址"
-            value={v.url}
-            placeholder={
-              v.syncType === "R2"
-                ? "https://账户.r2.cloudflarestorage.com/桶/wubu.json"
-                : "https://example.com/dav/wubu.json"
-            }
-            onChange={(t) => put("url", t)}
-          />
-          {v.syncType === "WebDAV" ? (
-            <>
-              <Field
-                label="用户名"
-                value={v.username}
-                onChange={(t) => put("username", t)}
-              />
-              <Field
-                label="应用密码"
-                password
-                value={v.password}
-                onChange={(t) => put("password", t)}
-              />
-            </>
-          ) : (
-            <>
-              <Field
-                label="Access Key ID"
-                value={v.access}
-                onChange={(t) => put("access", t)}
-              />
-              <Field
-                label="Secret Access Key"
-                password
-                value={v.secret}
-                onChange={(t) => put("secret", t)}
-              />
-            </>
-          )}
-          <Pressable
-            accessibilityRole="checkbox"
-            aria-checked={v.autoSync}
-            accessibilityState={{ checked: v.autoSync }}
-            accessibilityLabel="自动同步"
-            onPress={() => set((a) => ({ ...a, autoSync: !a.autoSync }))}
-            style={[
-              row,
-              {
-                ...box,
-                borderColor: "#d1d3c7",
-                backgroundColor: C.white,
-                paddingHorizontal: 13,
-                paddingVertical: 11,
-                gap: 11,
-              },
-            ]}
-          >
-            <View
-              style={{
-                width: 20,
-                height: 20,
-                borderRadius: 6,
-                borderWidth: 1.5,
-                borderColor: v.autoSync ? C.ink : "#b8bbb0",
-                backgroundColor: v.autoSync ? C.ink : C.white,
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-              }}
-            >
-              {v.autoSync && <Check size={13} strokeWidth={2.8} color="#fff" />}
-            </View>
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <T size={14} w="700">
-                自动同步
-              </T>
-              <T size={12} color={C.muted}>
-                物品新增、修改或删除后自动同步，打开应用时自动拉取
-              </T>
-            </View>
-          </Pressable>
-        </>
-      )}
+      <T style={ss.hint}>
+        使用兼容 OpenAI
+        的视觉服务。仅在你确认识别时，将选中的照片发送到该服务。
+      </T>
+      <Field
+        label="服务地址"
+        value={v.aiUrl}
+        onChange={(t) => put("aiUrl", t)}
+      />
+      <Field
+        label="视觉模型"
+        value={v.model}
+        onChange={(t) => put("model", t)}
+      />
+      <Field
+        label="API 密钥"
+        placeholder="输入密钥"
+        value={v.aiKey}
+        password
+        onChange={(t) => put("aiKey", t)}
+      />
       {!!error && (
         <T color={C.red} size={13}>
           {error}
         </T>
       )}
-      <Primary
-        label={busy ? "同步中…" : ai ? "保存识别配置" : "保存并同步"}
-        disabled={busy}
-        onPress={
-          ai
-            ? saveAI
-            : async () => {
-                const cleaned = sanitizeSyncSettings(v);
-                loading(true);
-                err("");
-                try {
-                  await onSync(cleaned);
-                } catch (e) {
-                  err(e instanceof Error ? e.message : "同步失败，请检查连接");
-                } finally {
-                  loading(false);
-                }
-              }
-        }
-      />
-      {!ai && (
-        <View style={[row, { justifyContent: "center", gap: 18 }]}>
-          <Btn
-            onPress={saveSyncOnly}
-            style={{ alignItems: "center", padding: 6 }}
-          >
-            <T color={C.muted}>仅保存配置</T>
-          </Btn>
-          {alreadyConfigured && (
-            <Btn
-              onPress={clearSync}
-              style={{ alignItems: "center", padding: 6 }}
-            >
-              <T color={C.red}>清空同步配置</T>
-            </Btn>
-          )}
-        </View>
-      )}
+      <Primary label="保存识别配置" onPress={saveAI} />
     </View>
   );
 }

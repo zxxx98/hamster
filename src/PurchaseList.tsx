@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, Platform, Pressable, ScrollView, TextInput, View, ViewStyle } from "react-native";
+import { Keyboard, Pressable, ScrollView, TextInput, View, ViewStyle } from "react-native";
 import { ArrowLeft, Check, Hourglass, Minus, Plus, ShoppingBasket, X } from "lucide-react-native";
 import { ItemVisual } from "./Art";
 import { KeyboardAwareScrollView, KeyboardLift, useKeyboardInputFocus } from "./KeyboardAvoid";
@@ -160,11 +160,7 @@ export function PurchaseList({
       onKeyboardChange={setKeyboardInset}
       style={{ position: "absolute", inset: 0, zIndex: 8, backgroundColor: C.paper }}
     >
-      <View accessibilityViewIsModal style={{
-        flex: 1,
-        paddingTop: Platform.OS === "web" ? ("env(safe-area-inset-top, 0px)" as unknown as number) : 0,
-        paddingBottom: Platform.OS === "web" ? ("env(safe-area-inset-bottom, 0px)" as unknown as number) : 0,
-      }}>
+      <View accessibilityViewIsModal style={{ flex: 1 }}>
         <View style={{ paddingTop: 10, paddingHorizontal: 20, paddingBottom: 14, gap: 5 }}>
           <Btn
             label={step === "edit" ? "返回待办提醒" : "返回采购清单"}

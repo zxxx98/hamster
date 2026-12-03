@@ -1,17 +1,15 @@
-import Storage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import * as Notifications from "expo-notifications";
 import * as Picker from "expo-image-picker";
 import { Platform } from "react-native";
+import { compressPhotoForAI, saveCompressedItemImage } from "./assets";
+import { getMeta, setMeta, upsertAsset } from "./db";
 import { Item, daysLeft, needsStock } from "./model";
-export const readData = (key: string) =>
-  key === "settings"
-    ? SecureStore.getItemAsync("wubu.settings")
-    : Storage.getItem("wubu." + key);
-export const writeData = (key: string, val: string) =>
-  key === "settings"
-    ? SecureStore.setItemAsync("wubu.settings", val)
-    : Storage.setItem("wubu." + key, val);
+
+export const readSettings = () => SecureStore.getItemAsync("wubu.settings");
+export const writeSettings = (val: string) =>
+  SecureStore.setItemAsync("wubu.settings", val);
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowBanner: true,
@@ -20,6 +18,7 @@ Notifications.setNotificationHandler({
     shouldSetBadge: false,
   }),
 });
+
 export async function askNotifications() {
   if (Platform.OS === "android")
     await Notifications.setNotificationChannelAsync("inventory", {
@@ -30,13 +29,20 @@ export async function askNotifications() {
   if (!p.granted) throw Error("请在系统设置中允许屋簿发送通知");
   return true;
 }
+
 export async function schedule(items: Item[], days: number, on: boolean) {
   const scheduled = await Notifications.getAllScheduledNotificationsAsync(),
     current = new Set(scheduled.map((x) => x.identifier));
-  const seen: string[] = JSON.parse(
-      (await Storage.getItem("wubu.delivered")) || "[]",
-    ),
-    desired = new Set<string>();
+  let seen: string[] = [];
+  try {
+    const rawSeen = JSON.parse((await getMeta("delivered_notifs")) || "[]");
+    if (Array.isArray(rawSeen)) {
+      seen = rawSeen.filter((x): x is string => typeof x === "string");
+    }
+  } catch {
+    seen = [];
+  }
+  const desired = new Set<string>();
   if (on) {
     for (const item of items.filter((i) => !i.deleted)) {
       const when = new Date(item.expiry + "T09:00:00");
@@ -77,33 +83,41 @@ export async function schedule(items: Item[], days: number, on: boolean) {
   for (const id of current)
     if (id.startsWith("wubu.") && !desired.has(id))
       await Notifications.cancelScheduledNotificationAsync(id);
-  await Storage.setItem(
-    "wubu.delivered",
+  await setMeta(
+    "delivered_notifs",
     JSON.stringify(seen.filter((id) => desired.has(id))),
   );
 }
-async function capturePhoto(camera: boolean, quality: number) {
+
+async function captureImage(camera: boolean) {
   const p = camera
     ? await Picker.requestCameraPermissionsAsync()
     : await Picker.requestMediaLibraryPermissionsAsync();
   if (!p.granted) throw Error("请允许访问" + (camera ? "相机" : "照片"));
-  const opts = {
-    mediaTypes: ["images"] as Picker.MediaType[],
-    base64: true,
-    quality,
+  const opts: Picker.ImagePickerOptions = {
+    mediaTypes: ["images"],
+    base64: false,
+    quality: 1,
   };
   const r = camera
     ? await Picker.launchCameraAsync(opts)
     : await Picker.launchImageLibraryAsync(opts);
   if (r.canceled) return null;
   const a = r.assets[0];
-  if (!a.base64) throw Error("照片读取失败");
-  return { base64: a.base64, mime: "image/jpeg" };
+  if (!a?.uri) throw Error("照片读取失败");
+  return a;
 }
-export function pickPhoto(camera: boolean) {
-  return capturePhoto(camera, 0.65);
+
+export async function pickPhoto(camera: boolean) {
+  const a = await captureImage(camera);
+  if (!a) return null;
+  return compressPhotoForAI(a.uri, a.width, a.height);
 }
-export async function pickItemImage(camera: boolean) {
-  const p = await capturePhoto(camera, 0.4);
-  return p ? "data:" + p.mime + ";base64," + p.base64 : null;
+
+export async function pickItemImage(camera: boolean): Promise<string | null> {
+  const a = await captureImage(camera);
+  if (!a) return null;
+  const asset = await saveCompressedItemImage(a.uri, a.width, a.height);
+  await upsertAsset(asset);
+  return asset.assetId;
 }

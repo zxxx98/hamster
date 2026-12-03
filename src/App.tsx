@@ -12,13 +12,11 @@ import {
   ScrollView,
   Pressable,
   TextInput,
-  Platform,
   useWindowDimensions,
   BackHandler,
   AppState,
   Image,
   Keyboard,
-  ViewStyle,
   Animated,
   Easing,
   PanResponder,
@@ -65,8 +63,9 @@ import {
 } from "./ui";
 import Home, { Action, ItemList, QuickActions } from "./Home";
 import {
-  seed,
   Item,
+  SpaceRecord,
+  PresetTagRecord,
   newItem,
   dueSoon,
   needsStock,
@@ -74,31 +73,25 @@ import {
   dayPeriod,
   Settings,
   defaults,
-  defaultPresetTags,
-  normalizeSpacePlaces,
-  normalizeNote,
+  spacesToMap,
+  presetTagsToList,
   normalizeTags,
   getItemNote,
   getItemTags,
-  sameTags,
-  applyTagOps,
   type TagOp,
   type ServiceId,
-  hasSyncConfig,
-  sanitizeSyncSettings,
   hasDomesticBarcodeConfig,
   sanitizeBarcodeSettings,
+  sanitizeSettings,
   hasAIConfig,
   sanitizeUpdateSettings,
-  validateList,
-  merge,
   validDate,
 } from "./model";
 import { Detail, Editor } from "./Editor";
 import { PurchaseList, type PurchaseStep } from "./PurchaseList";
 import {
   SettingsPage,
-  ConfigForm,
+  AIConfig,
   SpaceConfig,
   TagConfig,
   ServiceConfig,
@@ -106,14 +99,20 @@ import {
   UpdateModal,
 } from "./Settings";
 import {
-  readData,
-  writeData,
+  readSettings,
+  writeSettings,
   pickPhoto,
   askNotifications,
   schedule,
 } from "./device";
+import {
+  loadAllData,
+  upsertItem,
+  saveSpacesWithRenames,
+  savePresetTagsWithOps,
+} from "./db";
 import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
-import { syncItems, identify, suggestItemNote } from "./sync";
+import { identify, suggestItemNote } from "./sync";
 import { matchesItemQuery, noteSnippet, quickSymptoms } from "./search";
 import { lookupBarcode } from "./barcode";
 import {
@@ -132,7 +131,6 @@ type Modal =
   | "ai"
   | "edit"
   | "detail"
-  | "sync"
   | "configAI"
   | "days"
   | "spaces"
@@ -154,7 +152,6 @@ const labels = {
   ai: "AI 识物",
   edit: "物品信息",
   detail: "物品详情",
-  sync: "远端同步",
   configAI: "AI 识别服务",
   days: "到期提醒时间",
   spaces: "空间与位置",
@@ -569,45 +566,17 @@ const SpacesTab = memo(function SpacesTab({
     </ScrollView>
   );
 });
-function itemsChanged(a: Item[], b: Item[]): boolean {
-  if (a.length !== b.length) return true;
-  const map = new Map(a.map((x) => [x.id, x]));
-  for (const y of b) {
-    const x = map.get(y.id);
-    if (
-      !x ||
-      x.updated !== y.updated ||
-      Boolean(x.deleted) !== Boolean(y.deleted) ||
-      x.quantity !== y.quantity ||
-      x.name !== y.name ||
-      x.room !== y.room ||
-      x.place !== y.place ||
-      x.icon !== y.icon ||
-      x.image !== y.image ||
-      x.expiry !== y.expiry ||
-      x.min !== y.min ||
-      x.unit !== y.unit ||
-      x.barcode !== y.barcode ||
-      !sameTags(x.tags, y.tags) ||
-      normalizeNote(x.note) !== normalizeNote(y.note)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
 export default function App({
   onStartupLayout,
 }: {
   onStartupLayout?: () => void;
 }) {
-  const { width, height } = useWindowDimensions(),
-    desktop = Platform.OS === "web" && width >= 640 && height >= 520,
-    framedMid = Platform.OS === "web" && !desktop && width > 496,
+  const { width } = useWindowDimensions(),
     frame = Math.min(width, 496);
   const [items, setItems] = useState<Item[]>([]),
+    [spaces, setSpaces] = useState<SpaceRecord[]>([]),
+    [presetTags, setPresetTags] = useState<PresetTagRecord[]>([]),
     [s, setS] = useState<Settings>(defaults),
-    [presetTags, setPresetTags] = useState<string[]>(defaultPresetTags),
     [ready, setReady] = useState(false),
     [initError, setInitError] = useState(""),
     [retry, setRetry] = useState(0);
@@ -646,7 +615,6 @@ export default function App({
     searchInputRef = useRef<TextInput>(null),
     searchFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
-    autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     autoCheckRanRef = useRef(false),
     writes = useRef(Promise.resolve()),
     notifs = useRef(Promise.resolve()),
@@ -665,20 +633,15 @@ export default function App({
     toastAnim = useRef(new Animated.Value(0)).current;
   const itemsRef = useRef(items),
     settingsRef = useRef(s),
-    readyRef = useRef(ready),
     tabRef = useRef(tab),
     mainTabRef = useRef<MainTab>("home"),
     shownAlertsRef = useRef(shownAlerts),
     purchaseStepRef = useRef(purchaseStep),
     modalRef = useRef(modal),
     noticeRef = useRef(notice),
-    frameRef = useRef(frame),
-    syncBusyRef = useRef(false),
-    pendingPushRef = useRef(false),
-    lastPullAtRef = useRef(0);
+    frameRef = useRef(frame);
   itemsRef.current = items;
   settingsRef.current = s;
-  readyRef.current = ready;
   tabRef.current = tab;
   shownAlertsRef.current = shownAlerts;
   purchaseStepRef.current = purchaseStep;
@@ -686,44 +649,6 @@ export default function App({
   noticeRef.current = notice;
   frameRef.current = frame;
   const [timeTick, setTimeTick] = useState(() => localDate() + ":" + dayPeriod());
-  async function runAutoSync(_mode: "pull" | "push") {
-    const curS = settingsRef.current;
-    if (!readyRef.current || !curS.autoSync || !hasSyncConfig(curS)) return;
-    if (syncBusyRef.current) {
-      if (_mode === "push") pendingPushRef.current = true;
-      return;
-    }
-    syncBusyRef.current = true;
-    lastPullAtRef.current = Date.now();
-    try {
-      const merged = await syncItems(itemsRef.current, curS);
-      if (itemsChanged(itemsRef.current, merged)) {
-        setItems(merged);
-      }
-      const syncedAt = new Date().toLocaleString("zh-CN");
-      setS((prev) =>
-        hasSyncConfig(prev) && prev.autoSync
-          ? { ...prev, lastSync: syncedAt }
-          : prev,
-      );
-    } catch {
-      // Quietly ignore transient network failures during background auto-sync.
-    } finally {
-      syncBusyRef.current = false;
-      if (pendingPushRef.current) {
-        pendingPushRef.current = false;
-        scheduleAutoPush();
-      }
-    }
-  }
-  function scheduleAutoPush() {
-    if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
-    const curS = settingsRef.current;
-    if (!readyRef.current || !curS.autoSync || !hasSyncConfig(curS)) return;
-    autoSyncTimerRef.current = setTimeout(() => {
-      void runAutoSync("push");
-    }, 1200);
-  }
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     function refresh() {
@@ -735,34 +660,13 @@ export default function App({
       boundary.setHours(nextHour, 0, 0, 0);
       timer = setTimeout(refresh, Math.max(1000, +boundary - Date.now() + 200));
     }
-    function onForeground() {
-      refresh();
-      if (
-        readyRef.current &&
-        settingsRef.current.autoSync &&
-        hasSyncConfig(settingsRef.current) &&
-        Date.now() - lastPullAtRef.current > 30000
-      ) {
-        void runAutoSync("pull");
-      }
-    }
     refresh();
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") onForeground();
+      if (state === "active") refresh();
     });
-    const onVisible = () => {
-      if (document.visibilityState === "visible") onForeground();
-    };
-    if (Platform.OS === "web") {
-      document.addEventListener("visibilitychange", onVisible);
-    }
     return () => {
       sub.remove();
-      if (Platform.OS === "web") {
-        document.removeEventListener("visibilitychange", onVisible);
-      }
       clearTimeout(timer);
-      if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
       if (toastTimer.current) clearTimeout(toastTimer.current);
       if (searchFocusTimerRef.current) clearTimeout(searchFocusTimerRef.current);
     };
@@ -776,46 +680,19 @@ export default function App({
     let live = true;
     async function load() {
       try {
-        const [list, settings, rawTags] = await Promise.all([
-          readData("items"),
-          readData("settings"),
-          readData("tags"),
+        const [dbData, settings] = await Promise.all([
+          loadAllData(),
+          readSettings(),
         ]);
-        const data =
-          list === null
-            ? Platform.OS === "web"
-              ? seed()
-              : []
-            : JSON.parse(list);
-        if (!validateList(data)) throw Error("本机物品簿格式异常");
         if (live) {
-          setItems(data);
+          setItems(dbData.items);
+          setSpaces(dbData.spaces);
+          setPresetTags(dbData.presetTags);
           if (settings) {
-            const parsed = JSON.parse(settings);
-            setS(
-              sanitizeUpdateSettings(
-                sanitizeBarcodeSettings(
-                  sanitizeSyncSettings({
-                    ...defaults,
-                    ...parsed,
-                    spacePlaces: normalizeSpacePlaces(parsed.spacePlaces),
-                  }),
-                ),
-              ),
-            );
-          }
-          if (rawTags === null) {
-            setPresetTags([...defaultPresetTags]);
-          } else {
             try {
-              const parsedTags = JSON.parse(rawTags);
-              setPresetTags(
-                Array.isArray(parsedTags)
-                  ? normalizeTags(parsedTags)
-                  : [...defaultPresetTags],
-              );
+              setS(sanitizeSettings(JSON.parse(settings)));
             } catch {
-              setPresetTags([...defaultPresetTags]);
+              setS(defaults);
             }
           }
           setReady(true);
@@ -833,11 +710,6 @@ export default function App({
       live = false;
     };
   }, [retry]);
-  useEffect(() => {
-    if (ready && settingsRef.current.autoSync && hasSyncConfig(settingsRef.current)) {
-      void runAutoSync("pull");
-    }
-  }, [ready]);
   useEffect(() => {
     if (!ready || autoCheckRanRef.current) return;
     autoCheckRanRef.current = true;
@@ -872,21 +744,9 @@ export default function App({
   useEffect(() => {
     if (!ready) return;
     writes.current = writes.current
-      .then(() => writeData("items", JSON.stringify(items)))
-      .catch(() => message("本机保存失败，请检查设备存储空间"));
-  }, [items, ready]);
-  useEffect(() => {
-    if (!ready) return;
-    writes.current = writes.current
-      .then(() => writeData("settings", JSON.stringify(s)))
+      .then(() => writeSettings(JSON.stringify(s)))
       .catch(() => message("配置保存失败，请检查设备存储空间"));
   }, [s, ready]);
-  useEffect(() => {
-    if (!ready) return;
-    writes.current = writes.current
-      .then(() => writeData("tags", JSON.stringify(presetTags)))
-      .catch(() => message("标签保存失败，请检查设备存储空间"));
-  }, [presetTags, ready]);
   useEffect(() => {
     if (!ready) return;
     notifs.current = notifs.current
@@ -904,7 +764,7 @@ export default function App({
           toValue: 1,
           duration: 240,
           easing: Easing.out(Easing.cubic),
-          useNativeDriver: Platform.OS !== "web",
+          useNativeDriver: true,
         }).start();
       } else {
         modalAnim.setValue(1);
@@ -915,7 +775,7 @@ export default function App({
         toValue: 0,
         duration: isScanner ? 180 : 100,
         easing: isScanner ? Easing.in(Easing.quad) : Easing.out(Easing.quad),
-        useNativeDriver: Platform.OS !== "web",
+        useNativeDriver: true,
       }).start(({ finished }) => {
         if (finished && !modalRef.current) {
           setShownModal(null);
@@ -933,14 +793,14 @@ export default function App({
         toValue: 1,
         duration: 200,
         easing: Easing.out(Easing.cubic),
-        useNativeDriver: Platform.OS !== "web",
+        useNativeDriver: true,
       }).start();
     } else if (shownNotice) {
       Animated.timing(toastAnim, {
         toValue: 0,
         duration: 160,
         easing: Easing.in(Easing.quad),
-        useNativeDriver: Platform.OS !== "web",
+        useNativeDriver: true,
       }).start(({ finished }) => {
         if (finished && !noticeRef.current) setShownNotice("");
       });
@@ -957,7 +817,7 @@ export default function App({
         toValue: 0,
         duration: 220,
         easing: Easing.out(Easing.cubic),
-        useNativeDriver: Platform.OS !== "web",
+        useNativeDriver: true,
       }).start();
     } else if (shownAlertsRef.current) {
       // Slide out from current offset so swipe dismissal finishes smoothly without snapping back.
@@ -965,7 +825,7 @@ export default function App({
         toValue: frameRef.current,
         duration: 190,
         easing: Easing.in(Easing.cubic),
-        useNativeDriver: Platform.OS !== "web",
+        useNativeDriver: true,
       }).start(({ finished }) => {
         if (finished && tabRef.current !== "alerts") {
           setShownAlerts(false);
@@ -979,7 +839,7 @@ export default function App({
     scanBusyRef.current = false;
     setScanBusy(false);
     void cancelActiveDownload();
-    if (Platform.OS !== "web") Keyboard.dismiss();
+    Keyboard.dismiss();
     backAI(false);
     backScan(false);
     backServices(false);
@@ -1005,7 +865,7 @@ export default function App({
         clearTimeout(searchFocusTimerRef.current);
         searchFocusTimerRef.current = null;
       }
-      if (t !== "items" && Platform.OS !== "web") {
+      if (t !== "items") {
         Keyboard.dismiss();
       }
       if (t === "alerts") {
@@ -1033,7 +893,7 @@ export default function App({
             toValue: 1,
             duration: 120,
             easing: Easing.out(Easing.quad),
-            useNativeDriver: Platform.OS !== "web",
+            useNativeDriver: true,
           }).start();
         }
       }
@@ -1055,7 +915,7 @@ export default function App({
   const handlePageSelected = useCallback((index: number) => {
     const next = mainTabs[index];
     if (!next) return;
-    if (next !== "items" && Platform.OS !== "web") {
+    if (next !== "items") {
       Keyboard.dismiss();
     }
     mainTabRef.current = next;
@@ -1067,27 +927,25 @@ export default function App({
   let modalBack: (() => void) | undefined;
   let modalBackLabel = "";
   if (
-    (shownModal === "sync" ||
-      shownModal === "configAI" ||
-      shownModal === "barcode") &&
+    (shownModal === "configAI" || shownModal === "barcode") &&
     returnServices
   ) {
     modalBack = () => {
-      if (Platform.OS !== "web") Keyboard.dismiss();
+      Keyboard.dismiss();
       backServices(false);
       setModal("services");
     };
     modalBackLabel = "返回云端与识别服务";
   } else if (shownModal === "configAI" && returnAI) {
     modalBack = () => {
-      if (Platform.OS !== "web") Keyboard.dismiss();
+      Keyboard.dismiss();
       backAI(false);
       setModal("ai");
     };
     modalBackLabel = "返回 AI 识物";
   } else if (shownModal === "barcode" && returnScan) {
     modalBack = () => {
-      if (Platform.OS !== "web") Keyboard.dismiss();
+      Keyboard.dismiss();
       backScan(false);
       setModal("scan");
     };
@@ -1183,13 +1041,6 @@ export default function App({
       }
       return false;
     };
-    if (Platform.OS === "web") {
-      const key = (e: KeyboardEvent) => {
-        if (e.key === "Escape") back();
-      };
-      window.addEventListener("keydown", key);
-      return () => window.removeEventListener("keydown", key);
-    }
     const sub = BackHandler.addEventListener("hardwareBackPress", back);
     return () => sub.remove();
   }, [modal, purchaseStep, tab, close, go, backPurchase]);
@@ -1209,9 +1060,10 @@ export default function App({
       [liveItems, s.days],
     ),
     low = useMemo(() => liveItems.filter(needsStock), [liveItems]);
+  const spacePlaces = useMemo(() => spacesToMap(spaces), [spaces]);
   const configuredRooms = useMemo(
-    () => Object.keys(s.spacePlaces),
-    [s.spacePlaces],
+    () => Object.keys(spacePlaces),
+    [spacePlaces],
   );
   const defaultRoom = configuredRooms[0] || "厨房";
   const allRooms = useMemo(
@@ -1250,9 +1102,13 @@ export default function App({
         .map(([t]) => t),
     [tagStats],
   );
+  const presetTagList = useMemo(
+    () => presetTagsToList(presetTags),
+    [presetTags],
+  );
   const allTags = useMemo(
-    () => normalizeTags([...usedTags, ...presetTags]),
-    [usedTags, presetTags],
+    () => normalizeTags([...usedTags, ...presetTagList]),
+    [usedTags, presetTagList],
   );
   const taggedItemCount = useMemo(
     () => liveItems.filter((i) => getItemTags(i).length > 0).length,
@@ -1264,8 +1120,14 @@ export default function App({
   );
   const period = useMemo(() => dayPeriod(), [timeTick]);
   function save(item: Item) {
-    setItems((prev) => [...prev.filter((i) => i.id !== item.id), item]);
-    scheduleAutoPush();
+    const dirtyItem: Item = { ...item, dirty: true };
+    setItems((prev) => [
+      ...prev.filter((i) => i.id !== dirtyItem.id),
+      dirtyItem,
+    ]);
+    writes.current = writes.current
+      .then(() => upsertItem(dirtyItem))
+      .catch(() => message("本机保存失败，请检查设备存储空间"));
   }
   const detail = useCallback((item: Item) => {
     select(item.id);
@@ -1327,7 +1189,8 @@ export default function App({
           barcode: code,
           name: product.name,
           unit: product.unit,
-          image: product.image || "",
+          imageUrl: product.image || "",
+          imageAssetId: "",
         });
         setModal("edit");
         message(`已从${product.source}匹配商品，请补充保质期`);
@@ -1446,24 +1309,17 @@ export default function App({
     { id: "spaces", label: "空间", icon: LayoutGrid },
     { id: "settings", label: "设置", icon: SlidersHorizontal },
   ];
-  const frameStyle: ViewStyle = {
+  const frameStyle = {
     flex: 1,
-    width: "100%",
+    width: "100%" as const,
     maxWidth: 496,
-    alignSelf: "center",
-    height: desktop ? "96%" : "100%",
-    maxHeight: desktop ? Math.min(height - 30, 960) : undefined,
+    alignSelf: "center" as const,
     backgroundColor: C.paper,
-    borderWidth: desktop ? 1.3 : 0,
-    borderColor: desktop ? "#989e8c" : "#c9ccbf",
-    ...(framedMid ? { borderLeftWidth: 1, borderRightWidth: 1 } : {}),
-    borderRadius: desktop ? 24 : 0,
-    overflow: "hidden",
-    ...(desktop ? { boxShadow: "5px 6px 0px #cdd1c3" } : {}),
+    overflow: "hidden" as const,
   };
   if (!ready) {
     if (!initError) {
-      return Platform.OS === "web" ? <View style={frameStyle} /> : null;
+      return null;
     }
 
     return (
@@ -1485,7 +1341,7 @@ export default function App({
   const aiConfigured = hasAIConfig(s);
   const finishServiceEdit = () => {
     if (returnServices) {
-      if (Platform.OS !== "web") Keyboard.dismiss();
+      Keyboard.dismiss();
       backServices(false);
       setModal("services");
     } else {
@@ -1502,11 +1358,7 @@ export default function App({
           between,
           {
             paddingHorizontal: 20,
-            paddingTop: desktop
-              ? 17
-              : Platform.OS === "web"
-                ? ("calc(13px + env(safe-area-inset-top, 0px))" as unknown as number)
-                : 13,
+            paddingTop: 13,
             paddingBottom: 12,
             backgroundColor: C.paper,
           },
@@ -1638,6 +1490,7 @@ export default function App({
             </View>
             <SettingsPage
               s={s}
+              spacePlaces={spacePlaces}
               count={liveItems.length}
               tagCount={allTags.length}
               taggedItemCount={taggedItemCount}
@@ -1650,7 +1503,7 @@ export default function App({
         </Animated.View>
         {shownAlerts && (
           <Animated.View
-            {...(Platform.OS !== "web" ? alertsSwipe.panHandlers : {})}
+            {...alertsSwipe.panHandlers}
             pointerEvents={tab === "alerts" ? "auto" : "none"}
             style={{
               position: "absolute",
@@ -1732,11 +1585,7 @@ export default function App({
           borderTopWidth: 1.3,
           borderTopColor: C.line,
           paddingTop: 7,
-          paddingBottom: desktop
-            ? 8
-            : Platform.OS === "web"
-              ? ("calc(9px + env(safe-area-inset-bottom, 0px))" as unknown as number)
-              : 9,
+          paddingBottom: 9,
           justifyContent: "space-around",
         }}
       >
@@ -1846,7 +1695,6 @@ export default function App({
                       setModal("barcode");
                     }
               }
-              desktop={desktop}
             />
           </KeyboardLift>
         </Animated.View>
@@ -1887,11 +1735,7 @@ export default function App({
               borderTopRightRadius: 23,
               borderTopWidth: 1.5,
               borderColor: C.ink,
-              paddingBottom: desktop
-                ? 8
-                : Platform.OS === "web"
-                  ? ("calc(8px + env(safe-area-inset-bottom, 0px))" as unknown as number)
-                  : 8,
+              paddingBottom: 8,
               opacity: modalAnim,
               transform: [
                 {
@@ -1906,7 +1750,7 @@ export default function App({
               ],
             }}
           >
-            <View {...(Platform.OS !== "web" ? nativeSheetPan.panHandlers : {})}>
+            <View {...nativeSheetPan.panHandlers}>
               <View
                 style={{
                   height: 4,
@@ -1955,7 +1799,7 @@ export default function App({
                   key={draft.id}
                   item={draft}
                   availableRooms={allRooms}
-                  spacePlaces={s.spacePlaces}
+                  spacePlaces={spacePlaces}
                   availableTags={allTags}
                   onSuggestNote={
                     aiConfigured
@@ -2063,29 +1907,10 @@ export default function App({
                   }}
                 />
               )}
-              {(shownModal === "sync" || shownModal === "configAI") && (
-                <ConfigForm
+              {shownModal === "configAI" && (
+                <AIConfig
                   s={s}
-                  type={shownModal}
                   onSave={(v) => {
-                    if (shownModal === "sync") {
-                      const cleaned = sanitizeSyncSettings(v);
-                      setS(cleaned);
-                      finishServiceEdit();
-                      if (!hasSyncConfig(cleaned)) {
-                        message("已清空远端同步配置");
-                      } else {
-                        message(
-                          cleaned.autoSync
-                            ? "同步配置已保存，已开启自动同步"
-                            : "同步配置已保存",
-                        );
-                        if (cleaned.autoSync) {
-                          setTimeout(() => void runAutoSync("pull"), 100);
-                        }
-                      }
-                      return;
-                    }
                     setS(v);
                     if (returnAI) {
                       backAI(false);
@@ -2094,17 +1919,6 @@ export default function App({
                       finishServiceEdit();
                     }
                     message("配置已保存");
-                  }}
-                  onSync={async (v) => {
-                    const cleaned = sanitizeSyncSettings(v);
-                    const result = await syncItems(items, cleaned);
-                    setItems((prev) => merge(prev, result));
-                    setS({
-                      ...cleaned,
-                      lastSync: new Date().toLocaleString("zh-CN"),
-                    });
-                    finishServiceEdit();
-                    message("同步完成，已合并两端物品");
                   }}
                 />
               )}
@@ -2134,7 +1948,7 @@ export default function App({
               )}
               {shownModal === "spaces" && (
                 <SpaceConfig
-                  spacePlaces={s.spacePlaces}
+                  spacePlaces={spacePlaces}
                   itemCounts={roomCounts}
                   onSave={(nextSpacePlaces, renames) => {
                     const resolveRoom = (r: string) => {
@@ -2144,24 +1958,18 @@ export default function App({
                       }
                       return cur;
                     };
-                    if (renames.length) {
-                      setItems((prev) =>
-                        prev.map((it) => {
-                          const nextRoom = resolveRoom(it.room);
-                          return nextRoom !== it.room
-                            ? { ...it, room: nextRoom, updated: Date.now() }
-                            : it;
-                        }),
-                      );
-                      if (room !== "全部") setRoom(resolveRoom(room));
-                      scheduleAutoPush();
+                    if (renames.length && room !== "全部") {
+                      setRoom(resolveRoom(room));
                     }
-                    setS((prev) => ({
-                      ...prev,
-                      spacePlaces: normalizeSpacePlaces(nextSpacePlaces),
-                    }));
-                    close();
-                    message("空间与位置已保存");
+                    writes.current = writes.current
+                      .then(() => saveSpacesWithRenames(nextSpacePlaces, renames))
+                      .then((res) => {
+                        setItems(res.items);
+                        setSpaces(res.spaces);
+                        close();
+                        message("空间与位置已保存");
+                      })
+                      .catch(() => message("空间配置保存失败，请检查设备存储空间"));
                   }}
                 />
               )}
@@ -2170,36 +1978,29 @@ export default function App({
                   tags={allTags}
                   itemTagSets={itemTagSets}
                   onSave={(nextPresetTags, ops: TagOp[]) => {
-                    if (ops.length) {
-                      const now = Date.now();
-                      setItems((prev) =>
-                        prev.map((it) => {
-                          if (it.deleted) return it;
-                          const nextTags = applyTagOps(it.tags, ops);
-                          return !sameTags(it.tags, nextTags)
-                            ? { ...it, tags: nextTags, updated: now }
-                            : it;
-                        }),
-                      );
-                      if (tag !== "全部") {
-                        let nextFilter = tag;
-                        for (const op of ops) {
-                          if (op.type === "rename" && nextFilter === op.from) {
-                            nextFilter = op.to;
-                          } else if (
-                            op.type === "delete" &&
-                            nextFilter === op.name
-                          ) {
-                            nextFilter = "全部";
-                          }
+                    if (ops.length && tag !== "全部") {
+                      let nextFilter = tag;
+                      for (const op of ops) {
+                        if (op.type === "rename" && nextFilter === op.from) {
+                          nextFilter = op.to;
+                        } else if (
+                          op.type === "delete" &&
+                          nextFilter === op.name
+                        ) {
+                          nextFilter = "全部";
                         }
-                        setTag(nextFilter);
                       }
-                      scheduleAutoPush();
+                      setTag(nextFilter);
                     }
-                    setPresetTags(normalizeTags(nextPresetTags));
-                    close();
-                    message("标签配置已保存");
+                    writes.current = writes.current
+                      .then(() => savePresetTagsWithOps(nextPresetTags, ops))
+                      .then((res) => {
+                        setItems(res.items);
+                        setPresetTags(res.presetTags);
+                        close();
+                        message("标签配置已保存");
+                      })
+                      .catch(() => message("标签保存失败，请检查设备存储空间"));
                   }}
                 />
               )}
@@ -2239,20 +2040,8 @@ export default function App({
             position: "absolute",
             zIndex: 20,
             ...(shownModal
-              ? {
-                  top: desktop
-                    ? 16
-                    : Platform.OS === "web"
-                      ? ("calc(12px + env(safe-area-inset-top, 0px))" as unknown as number)
-                      : 12,
-                }
-              : {
-                  bottom: desktop
-                    ? 74
-                    : Platform.OS === "web"
-                      ? ("calc(74px + env(safe-area-inset-bottom, 0px))" as unknown as number)
-                      : 74,
-                }),
+              ? { top: 12 }
+              : { bottom: 74 }),
             alignSelf: "center",
             maxWidth: "91%",
             borderRadius: 12,
@@ -2268,9 +2057,6 @@ export default function App({
                 }),
               },
             ],
-            ...(Platform.OS === "web"
-              ? { boxShadow: "0 4px 12px rgba(0,0,0,0.18)" }
-              : {}),
           }}
         >
           <T size={13} color="#fff">

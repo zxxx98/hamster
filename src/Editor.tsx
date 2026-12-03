@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  Platform,
   TextInput,
-  TextStyle,
   View,
 } from "react-native";
 import {
@@ -121,7 +119,9 @@ function ItemAppearance({
   onChange,
 }: {
   item: Item;
-  onChange: (patch: Partial<Pick<Item, "image" | "icon" | "kind">>) => void;
+  onChange: (
+    patch: Partial<Pick<Item, "imageAssetId" | "imageUrl" | "icon" | "kind">>,
+  ) => void;
 }) {
   const [showIcons, setShowIcons] = useState(false),
     [iconCat, setIconCat] = useState(iconCategories[0].id),
@@ -165,14 +165,15 @@ function ItemAppearance({
   async function chooseImage(camera: boolean) {
     try {
       setImgError("");
-      const uri = await pickItemImage(camera);
-      if (uri) onChange({ image: uri });
+      const assetId = await pickItemImage(camera);
+      if (assetId) onChange({ imageAssetId: assetId, imageUrl: "" });
     } catch (e) {
       setImgError(e instanceof Error ? e.message : "读取图片失败");
     }
   }
 
   const activeCategory = iconCategories.find((c) => c.id === iconCat);
+  const hasImage = Boolean(item.imageAssetId || item.imageUrl);
 
   return (
     <View
@@ -188,7 +189,7 @@ function ItemAppearance({
               物品图标与图片
             </T>
             <T size={11} color={C.muted}>
-              {item.image
+              {hasImage
                 ? "已添加图片（优先显示）"
                 : isValidIconId(item.icon)
                   ? "已选线上图标"
@@ -253,10 +254,10 @@ function ItemAppearance({
                 {showIcons ? "收起图标" : "选择图标"}
               </T>
             </Btn>
-            {!!item.image && (
+            {hasImage && (
               <Btn
                 label="移除图片"
-                onPress={() => onChange({ image: "" })}
+                onPress={() => onChange({ imageAssetId: "", imageUrl: "" })}
                 style={{
                   ...box,
                   borderRadius: 16,
@@ -291,7 +292,7 @@ function ItemAppearance({
             paddingTop: 12,
           }}
         >
-          {!!item.image && (
+          {hasImage && (
             <T size={11} color={C.muted}>
               当前已添加图片，列表与详情将优先显示图片；移除图片后会显示所选图标。
             </T>
@@ -928,15 +929,7 @@ export function Detail({
           <ItemVisual item={item} size={80} radius={15} />
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
-          <T
-            size={22}
-            w="800"
-            style={
-              Platform.OS === "web"
-                ? ({ overflowWrap: "anywhere" } as TextStyle)
-                : undefined
-            }
-          >
+          <T size={22} w="800">
             {item.name}
           </T>
           <T color={C.muted}>
@@ -960,13 +953,6 @@ export function Detail({
           ...(item.barcode ? [[Barcode, "条形码", item.barcode]] : []),
         ].map(([Icon, label, val]) => {
           const I = Icon as typeof MapPin;
-          const webWrap =
-            Platform.OS === "web"
-              ? ({
-                  overflowWrap: "anywhere",
-                  wordBreak: "break-word",
-                } as TextStyle)
-              : undefined;
           return (
             <View
               key={String(label)}
@@ -983,11 +969,7 @@ export function Detail({
               <T
                 w="600"
                 size={13}
-                style={
-                  webWrap
-                    ? [{ flex: 1, minWidth: 0, textAlign: "right" }, webWrap]
-                    : { flex: 1, minWidth: 0, textAlign: "right" }
-                }
+                style={{ flex: 1, minWidth: 0, textAlign: "right" }}
               >
                 {String(val)}
               </T>
@@ -1056,20 +1038,7 @@ export function Detail({
                 {isMed ? "适应症与备注" : "用途与备注"}
               </T>
             </View>
-            <T
-              size={13}
-              style={
-                Platform.OS === "web"
-                  ? ([
-                      { lineHeight: 20 },
-                      {
-                        overflowWrap: "anywhere",
-                        wordBreak: "break-word",
-                      } as TextStyle,
-                    ] as TextStyle[])
-                  : { lineHeight: 20 }
-              }
-            >
+            <T size={13} style={{ lineHeight: 20 }}>
               {note}
             </T>
           </View>

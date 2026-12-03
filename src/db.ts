@@ -1,0 +1,694 @@
+import * as SQLite from "expo-sqlite";
+import {
+  AssetRecord,
+  Item,
+  PresetTagRecord,
+  SpaceRecord,
+  TagOp,
+  applyTagOps,
+  defaultPresetTags,
+  defaultSpacePlaces,
+  getItemNote,
+  getItemTags,
+  normalizePlaces,
+  normalizeTags,
+  sameTags,
+} from "./model";
+
+export type SqlBindValue = string | number | null;
+export type SqlQueryRunner = {
+  execAsync(sql: string): Promise<void>;
+  runAsync(sql: string, params?: SqlBindValue[]): Promise<unknown>;
+  getFirstAsync<T>(sql: string, params?: SqlBindValue[]): Promise<T | null>;
+  getAllAsync<T>(sql: string, params?: SqlBindValue[]): Promise<T[]>;
+};
+export type SqliteAdapter = SqlQueryRunner & {
+  withTransactionAsync(fn: (tx: SqlQueryRunner) => Promise<void>): Promise<void>;
+};
+
+const schemaSql = `
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS items (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  room TEXT NOT NULL,
+  place TEXT NOT NULL DEFAULT '',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  unit TEXT NOT NULL DEFAULT '件',
+  min INTEGER NOT NULL DEFAULT 0,
+  expiry TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'box',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  note TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT '',
+  image_asset_id TEXT NOT NULL DEFAULT '',
+  image_url TEXT NOT NULL DEFAULT '',
+  barcode TEXT NOT NULL DEFAULT '',
+  deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  server_seq INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_items_live_updated
+  ON items(deleted, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_items_dirty
+  ON items(dirty) WHERE dirty = 1;
+CREATE INDEX IF NOT EXISTS idx_items_barcode
+  ON items(barcode) WHERE barcode != '' AND deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_items_room
+  ON items(room) WHERE deleted = 0;
+
+CREATE TABLE IF NOT EXISTS spaces (
+  name TEXT PRIMARY KEY NOT NULL,
+  places_json TEXT NOT NULL DEFAULT '[]',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  server_seq INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS preset_tags (
+  name TEXT PRIMARY KEY NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  server_seq INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+  asset_id TEXT PRIMARY KEY NOT NULL,
+  mime TEXT NOT NULL DEFAULT 'image/jpeg',
+  byte_size INTEGER NOT NULL DEFAULT 0,
+  local_uri TEXT NOT NULL DEFAULT '',
+  uploaded INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assets_pending
+  ON assets(uploaded) WHERE uploaded = 0;
+
+CREATE TABLE IF NOT EXISTS sync_meta (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
+`;
+
+type RawItemRow = {
+  id: string;
+  name: string;
+  room: string;
+  place: string;
+  quantity: number;
+  unit: string;
+  min: number;
+  expiry: string;
+  kind: string;
+  tags_json: string;
+  note: string;
+  icon: string;
+  image_asset_id: string;
+  image_url: string;
+  barcode: string;
+  deleted: number;
+  updated_at: number;
+  server_seq: number;
+  dirty: number;
+};
+
+type RawSpaceRow = {
+  name: string;
+  places_json: string;
+  sort_order: number;
+  deleted: number;
+  updated_at: number;
+  server_seq: number;
+  dirty: number;
+};
+
+type RawPresetTagRow = {
+  name: string;
+  sort_order: number;
+  deleted: number;
+  updated_at: number;
+  server_seq: number;
+  dirty: number;
+};
+
+type RawAssetRow = {
+  asset_id: string;
+  mime: string;
+  byte_size: number;
+  local_uri: string;
+  uploaded: number;
+  created_at: number;
+};
+
+function parseJsonArray(raw: string): unknown[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function rowToItem(r: RawItemRow): Item {
+  return {
+    id: r.id,
+    name: r.name,
+    room: r.room,
+    place: r.place,
+    quantity: r.quantity,
+    unit: r.unit,
+    min: r.min,
+    expiry: r.expiry,
+    kind: r.kind,
+    tags: normalizeTags(parseJsonArray(r.tags_json)),
+    note: r.note,
+    icon: r.icon,
+    imageAssetId: r.image_asset_id,
+    imageUrl: r.image_url,
+    barcode: r.barcode,
+    updated: r.updated_at,
+    deleted: Boolean(r.deleted),
+    serverSeq: r.server_seq,
+    dirty: Boolean(r.dirty),
+  };
+}
+
+function rowToSpace(r: RawSpaceRow): SpaceRecord {
+  return {
+    name: r.name,
+    places: normalizePlaces(parseJsonArray(r.places_json)),
+    sortOrder: r.sort_order,
+    updated: r.updated_at,
+    deleted: Boolean(r.deleted),
+    serverSeq: r.server_seq,
+    dirty: Boolean(r.dirty),
+  };
+}
+
+function rowToPresetTag(r: RawPresetTagRow): PresetTagRecord {
+  return {
+    name: r.name,
+    sortOrder: r.sort_order,
+    updated: r.updated_at,
+    deleted: Boolean(r.deleted),
+    serverSeq: r.server_seq,
+    dirty: Boolean(r.dirty),
+  };
+}
+
+function rowToAsset(r: RawAssetRow): AssetRecord {
+  return {
+    assetId: r.asset_id,
+    mime: r.mime,
+    byteSize: r.byte_size,
+    localUri: r.local_uri,
+    uploaded: Boolean(r.uploaded),
+    createdAt: r.created_at,
+  };
+}
+
+function samePlaces(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+async function writeItemRow(
+  db: SqlQueryRunner,
+  item: Item,
+  dirty: boolean,
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO items (
+      id, name, room, place, quantity, unit, min, expiry, kind,
+      tags_json, note, icon, image_asset_id, image_url, barcode,
+      deleted, updated_at, server_seq, dirty
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      room = excluded.room,
+      place = excluded.place,
+      quantity = excluded.quantity,
+      unit = excluded.unit,
+      min = excluded.min,
+      expiry = excluded.expiry,
+      kind = excluded.kind,
+      tags_json = excluded.tags_json,
+      note = excluded.note,
+      icon = excluded.icon,
+      image_asset_id = excluded.image_asset_id,
+      image_url = excluded.image_url,
+      barcode = excluded.barcode,
+      deleted = excluded.deleted,
+      updated_at = excluded.updated_at,
+      server_seq = MAX(items.server_seq, excluded.server_seq),
+      dirty = excluded.dirty`,
+    [
+      item.id,
+      item.name,
+      item.room,
+      item.place,
+      item.quantity,
+      item.unit,
+      item.min,
+      item.expiry,
+      item.kind,
+      JSON.stringify(getItemTags(item)),
+      getItemNote(item),
+      item.icon || "",
+      item.imageAssetId || "",
+      item.imageUrl || "",
+      item.barcode || "",
+      item.deleted ? 1 : 0,
+      item.updated,
+      item.serverSeq ?? 0,
+      dirty ? 1 : 0,
+    ],
+  );
+}
+
+async function writeSpaceRow(
+  db: SqlQueryRunner,
+  space: SpaceRecord,
+  dirty: boolean,
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO spaces (
+      name, places_json, sort_order, deleted, updated_at, server_seq, dirty
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET
+      places_json = excluded.places_json,
+      sort_order = excluded.sort_order,
+      deleted = excluded.deleted,
+      updated_at = excluded.updated_at,
+      server_seq = MAX(spaces.server_seq, excluded.server_seq),
+      dirty = excluded.dirty`,
+    [
+      space.name,
+      JSON.stringify(normalizePlaces(space.places)),
+      space.sortOrder,
+      space.deleted ? 1 : 0,
+      space.updated,
+      space.serverSeq ?? 0,
+      dirty ? 1 : 0,
+    ],
+  );
+}
+
+async function writePresetTagRow(
+  db: SqlQueryRunner,
+  tag: PresetTagRecord,
+  dirty: boolean,
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO preset_tags (
+      name, sort_order, deleted, updated_at, server_seq, dirty
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET
+      sort_order = excluded.sort_order,
+      deleted = excluded.deleted,
+      updated_at = excluded.updated_at,
+      server_seq = MAX(preset_tags.server_seq, excluded.server_seq),
+      dirty = excluded.dirty`,
+    [
+      tag.name,
+      tag.sortOrder,
+      tag.deleted ? 1 : 0,
+      tag.updated,
+      tag.serverSeq ?? 0,
+      dirty ? 1 : 0,
+    ],
+  );
+}
+
+async function fetchAllItems(db: SqlQueryRunner): Promise<Item[]> {
+  const rows = await db.getAllAsync<RawItemRow>(
+    "SELECT * FROM items ORDER BY updated_at DESC",
+  );
+  return rows.map(rowToItem);
+}
+
+async function fetchAllSpaces(db: SqlQueryRunner): Promise<SpaceRecord[]> {
+  const rows = await db.getAllAsync<RawSpaceRow>(
+    "SELECT * FROM spaces ORDER BY sort_order ASC, name ASC",
+  );
+  return rows.map(rowToSpace);
+}
+
+async function fetchAllPresetTags(
+  db: SqlQueryRunner,
+): Promise<PresetTagRecord[]> {
+  const rows = await db.getAllAsync<RawPresetTagRow>(
+    "SELECT * FROM preset_tags ORDER BY sort_order ASC, name ASC",
+  );
+  return rows.map(rowToPresetTag);
+}
+
+async function fetchAllAssets(db: SqlQueryRunner): Promise<AssetRecord[]> {
+  const rows = await db.getAllAsync<RawAssetRow>("SELECT * FROM assets");
+  return rows.map(rowToAsset);
+}
+
+export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
+  let adapterPromise: Promise<SqliteAdapter> | null = null;
+
+  async function init(): Promise<SqliteAdapter> {
+    const adapter = await openAdapter();
+    await adapter.execAsync(schemaSql);
+    const initialized = await adapter.getFirstAsync<{ value: string }>(
+      "SELECT value FROM sync_meta WHERE key = ?",
+      ["initialized"],
+    );
+    if (!initialized) {
+      await adapter.withTransactionAsync(async (tx) => {
+        const again = await tx.getFirstAsync<{ value: string }>(
+          "SELECT value FROM sync_meta WHERE key = ?",
+          ["initialized"],
+        );
+        if (again) return;
+        const spaceEntries = Object.entries(defaultSpacePlaces);
+        for (let i = 0; i < spaceEntries.length; i++) {
+          const [name, places] = spaceEntries[i];
+          await writeSpaceRow(
+            tx,
+            {
+              name,
+              places,
+              sortOrder: i,
+              updated: 0,
+              deleted: false,
+              serverSeq: 0,
+            },
+            false,
+          );
+        }
+        for (let i = 0; i < defaultPresetTags.length; i++) {
+          await writePresetTagRow(
+            tx,
+            {
+              name: defaultPresetTags[i],
+              sortOrder: i,
+              updated: 0,
+              deleted: false,
+              serverSeq: 0,
+            },
+            false,
+          );
+        }
+        await tx.runAsync(
+          "INSERT OR IGNORE INTO sync_meta (key, value) VALUES (?, ?)",
+          ["schema_version", "1"],
+        );
+        await tx.runAsync(
+          "INSERT OR IGNORE INTO sync_meta (key, value) VALUES (?, ?)",
+          ["last_seq", "0"],
+        );
+        await tx.runAsync(
+          "INSERT OR IGNORE INTO sync_meta (key, value) VALUES (?, ?)",
+          ["initialized", "1"],
+        );
+      });
+    }
+    return adapter;
+  }
+
+  function getDb(): Promise<SqliteAdapter> {
+    if (!adapterPromise) {
+      adapterPromise = init().catch((err) => {
+        adapterPromise = null;
+        throw err;
+      });
+    }
+    return adapterPromise;
+  }
+
+  return {
+    async loadAllData(): Promise<{
+      items: Item[];
+      spaces: SpaceRecord[];
+      presetTags: PresetTagRecord[];
+      assets: AssetRecord[];
+    }> {
+      const db = await getDb();
+      const [items, spaces, presetTags, assets] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllSpaces(db),
+        fetchAllPresetTags(db),
+        fetchAllAssets(db),
+      ]);
+      return { items, spaces, presetTags, assets };
+    },
+
+    async upsertItem(item: Item): Promise<void> {
+      const db = await getDb();
+      await writeItemRow(db, { ...item, dirty: true }, true);
+    },
+
+    async saveSpacesWithRenames(
+      nextSpacePlaces: Record<string, string[]>,
+      renames: [string, string][],
+      now = Date.now(),
+    ): Promise<{ items: Item[]; spaces: SpaceRecord[] }> {
+      const db = await getDb();
+      const cleaned: Record<string, string[]> = {};
+      for (const [rawName, rawPlaces] of Object.entries(nextSpacePlaces)) {
+        const name = rawName.trim();
+        if (!name) continue;
+        cleaned[name] = normalizePlaces(rawPlaces);
+      }
+      const resolveRoom = (r: string) => {
+        let cur = r;
+        for (const [from, to] of renames) {
+          if (cur === from) cur = to;
+        }
+        return cur;
+      };
+
+      await db.withTransactionAsync(async (tx) => {
+        if (renames.length) {
+          const liveItems = (await fetchAllItems(tx)).filter((i) => !i.deleted);
+          for (const it of liveItems) {
+            const nextRoom = resolveRoom(it.room);
+            if (nextRoom !== it.room) {
+              await writeItemRow(
+                tx,
+                { ...it, room: nextRoom, updated: now, dirty: true },
+                true,
+              );
+            }
+          }
+        }
+        const existingSpaces = new Map(
+          (await fetchAllSpaces(tx)).map((s) => [s.name, s]),
+        );
+        const nextEntries = Object.entries(cleaned);
+        for (let i = 0; i < nextEntries.length; i++) {
+          const [name, places] = nextEntries[i];
+          const prev = existingSpaces.get(name);
+          const changed =
+            !prev ||
+            prev.deleted ||
+            prev.sortOrder !== i ||
+            !samePlaces(prev.places, places);
+          await writeSpaceRow(
+            tx,
+            {
+              name,
+              places,
+              sortOrder: i,
+              deleted: false,
+              updated: changed ? now : prev.updated,
+              serverSeq: prev?.serverSeq ?? 0,
+            },
+            changed ? true : Boolean(prev?.dirty),
+          );
+        }
+        for (const prev of existingSpaces.values()) {
+          if (!prev.deleted && !(prev.name in cleaned)) {
+            await writeSpaceRow(
+              tx,
+              {
+                ...prev,
+                deleted: true,
+                updated: now,
+              },
+              true,
+            );
+          }
+        }
+      });
+
+      const [items, spaces] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllSpaces(db),
+      ]);
+      return { items, spaces };
+    },
+
+    async savePresetTagsWithOps(
+      nextPresetTags: string[],
+      ops: TagOp[],
+      now = Date.now(),
+    ): Promise<{ items: Item[]; presetTags: PresetTagRecord[] }> {
+      const db = await getDb();
+      const normalized = normalizeTags(nextPresetTags);
+      const nextSet = new Set(normalized);
+
+      await db.withTransactionAsync(async (tx) => {
+        if (ops.length) {
+          const liveItems = (await fetchAllItems(tx)).filter((i) => !i.deleted);
+          for (const it of liveItems) {
+            const nextTags = applyTagOps(it.tags, ops);
+            if (!sameTags(it.tags, nextTags)) {
+              await writeItemRow(
+                tx,
+                { ...it, tags: nextTags, updated: now, dirty: true },
+                true,
+              );
+            }
+          }
+        }
+        const existingTags = new Map(
+          (await fetchAllPresetTags(tx)).map((t) => [t.name, t]),
+        );
+        for (let i = 0; i < normalized.length; i++) {
+          const name = normalized[i];
+          const prev = existingTags.get(name);
+          const changed = !prev || prev.deleted || prev.sortOrder !== i;
+          await writePresetTagRow(
+            tx,
+            {
+              name,
+              sortOrder: i,
+              deleted: false,
+              updated: changed ? now : prev.updated,
+              serverSeq: prev?.serverSeq ?? 0,
+            },
+            changed ? true : Boolean(prev?.dirty),
+          );
+        }
+        for (const prev of existingTags.values()) {
+          if (!prev.deleted && !nextSet.has(prev.name)) {
+            await writePresetTagRow(
+              tx,
+              {
+                ...prev,
+                deleted: true,
+                updated: now,
+              },
+              true,
+            );
+          }
+        }
+      });
+
+      const [items, presetTags] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllPresetTags(db),
+      ]);
+      return { items, presetTags };
+    },
+
+    async upsertAsset(asset: AssetRecord): Promise<void> {
+      const db = await getDb();
+      await db.runAsync(
+        `INSERT INTO assets (
+          asset_id, mime, byte_size, local_uri, uploaded, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(asset_id) DO UPDATE SET
+          mime = excluded.mime,
+          byte_size = excluded.byte_size,
+          local_uri = excluded.local_uri,
+          uploaded = MAX(assets.uploaded, excluded.uploaded)`,
+        [
+          asset.assetId,
+          asset.mime,
+          asset.byteSize,
+          asset.localUri,
+          asset.uploaded ? 1 : 0,
+          asset.createdAt,
+        ],
+      );
+    },
+
+    async markAssetUploaded(assetId: string): Promise<void> {
+      const db = await getDb();
+      await db.runAsync("UPDATE assets SET uploaded = 1 WHERE asset_id = ?", [
+        assetId,
+      ]);
+    },
+
+    async getAsset(assetId: string): Promise<AssetRecord | null> {
+      const db = await getDb();
+      const row = await db.getFirstAsync<RawAssetRow>(
+        "SELECT * FROM assets WHERE asset_id = ?",
+        [assetId],
+      );
+      return row ? rowToAsset(row) : null;
+    },
+
+    async listPendingAssets(): Promise<AssetRecord[]> {
+      const db = await getDb();
+      const rows = await db.getAllAsync<RawAssetRow>(
+        "SELECT * FROM assets WHERE uploaded = 0",
+      );
+      return rows.map(rowToAsset);
+    },
+
+    async getMeta(key: string): Promise<string | null> {
+      const db = await getDb();
+      const row = await db.getFirstAsync<{ value: string }>(
+        "SELECT value FROM sync_meta WHERE key = ?",
+        [key],
+      );
+      return row ? row.value : null;
+    },
+
+    async setMeta(key: string, value: string): Promise<void> {
+      const db = await getDb();
+      await db.runAsync(
+        `INSERT INTO sync_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [key, value],
+      );
+    },
+  };
+}
+
+async function openExpoAdapter(): Promise<SqliteAdapter> {
+  const db = await SQLite.openDatabaseAsync("wubu.db");
+  const wrap = (
+    conn: Pick<
+      SQLite.SQLiteDatabase,
+      "execAsync" | "runAsync" | "getFirstAsync" | "getAllAsync"
+    >,
+  ): SqlQueryRunner => ({
+    execAsync: (sql: string) => conn.execAsync(sql),
+    runAsync: (sql: string, params: SqlBindValue[] = []) =>
+      conn.runAsync(sql, params),
+    getFirstAsync: <T>(sql: string, params: SqlBindValue[] = []) =>
+      conn.getFirstAsync<T>(sql, params),
+    getAllAsync: <T>(sql: string, params: SqlBindValue[] = []) =>
+      conn.getAllAsync<T>(sql, params),
+  });
+  return {
+    ...wrap(db),
+    withTransactionAsync: (fn) =>
+      db.withExclusiveTransactionAsync((txn) => fn(wrap(txn))),
+  };
+}
+
+const defaultRepo = createDbRepo(openExpoAdapter);
+
+export const loadAllData = defaultRepo.loadAllData;
+export const upsertItem = defaultRepo.upsertItem;
+export const saveSpacesWithRenames = defaultRepo.saveSpacesWithRenames;
+export const savePresetTagsWithOps = defaultRepo.savePresetTagsWithOps;
+export const upsertAsset = defaultRepo.upsertAsset;
+export const markAssetUploaded = defaultRepo.markAssetUploaded;
+export const getAsset = defaultRepo.getAsset;
+export const listPendingAssets = defaultRepo.listPendingAssets;
+export const getMeta = defaultRepo.getMeta;
+export const setMeta = defaultRepo.setMeta;

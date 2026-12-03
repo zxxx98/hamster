@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
-  Platform,
   View,
   ViewStyle,
 } from "react-native";
@@ -19,7 +18,6 @@ export type ScannerProps = {
   onBarcodeChange: (val: string) => void;
   onSubmitManual: () => void;
   onOpenProvider?: () => void;
-  desktop?: boolean;
 };
 
 export type ScanRect = {
@@ -172,7 +170,6 @@ type OverlayProps = {
   onSubmitManual: () => void;
   onOpenProvider?: () => void;
   onClose: () => void;
-  desktop?: boolean;
 };
 
 export function ScannerOverlay({
@@ -192,7 +189,6 @@ export function ScannerOverlay({
   onSubmitManual,
   onOpenProvider,
   onClose,
-  desktop = false,
 }: OverlayProps) {
   const [showManual, setShowManual] = useState(cameraUnavailable);
   const lineAnim = useRef(new Animated.Value(0)).current;
@@ -212,13 +208,13 @@ export function ScannerOverlay({
           toValue: 1,
           duration: 1850,
           easing: Easing.inOut(Easing.sin),
-          useNativeDriver: Platform.OS !== "web",
+          useNativeDriver: true,
         }),
         Animated.timing(lineAnim, {
           toValue: 0,
           duration: 1850,
           easing: Easing.inOut(Easing.sin),
-          useNativeDriver: Platform.OS !== "web",
+          useNativeDriver: true,
         }),
       ]),
     );
@@ -226,16 +222,8 @@ export function ScannerOverlay({
     return () => loop.stop();
   }, [active, busy]);
 
-  const topInset = desktop
-    ? 16
-    : Platform.OS === "web"
-      ? ("calc(14px + env(safe-area-inset-top, 0px))" as unknown as number)
-      : 14;
-  const bottomInset = desktop
-    ? 16
-    : Platform.OS === "web"
-      ? ("calc(16px + env(safe-area-inset-bottom, 0px))" as unknown as number)
-      : 16;
+  const topInset = 14;
+  const bottomInset = 16;
 
   return (
     <View

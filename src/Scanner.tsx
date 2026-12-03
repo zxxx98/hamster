@@ -34,7 +34,6 @@ export default function Scanner({
   onBarcodeChange,
   onSubmitManual,
   onOpenProvider,
-  desktop,
 }: ScannerProps) {
   const { hasPermission, requestPermission } = useCameraPermission();
   const device = useCameraDevice("back");
@@ -157,7 +156,6 @@ export default function Scanner({
         onSubmitManual={onSubmitManual}
         onOpenProvider={onOpenProvider}
         onClose={onClose}
-        desktop={desktop}
       />
     </View>
   );

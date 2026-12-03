@@ -41,9 +41,10 @@ export function PurchaseReceipt({
     return { rows, height: top + 11 };
   }, [items]);
   const imageScaleLimit = Math.min(16000 / height, Math.sqrt(12_000_000 / (width * height)));
-  const previewWidth = Platform.OS === "web"
-    ? displayWidth
-    : Math.min(displayWidth, width * imageScaleLimit / PixelRatio.get());
+  const previewWidth = Math.min(
+    displayWidth,
+    (width * imageScaleLimit) / PixelRatio.get(),
+  );
 
   useEffect(() => {
     if (!previewWidth) return;
