@@ -11,19 +11,22 @@ if (!isRunningInExpoGo()) {
   SplashScreen.setOptions({ fade: true, duration: 120 });
 }
 
-let splashVisible = true;
-function hideSplash() {
-  if (!splashVisible) return;
-  splashVisible = false;
-  SplashScreen.hide();
+let splashHideScheduled = false;
+function hideSplashAfterLayout() {
+  if (splashHideScheduled) return;
+  splashHideScheduled = true;
+  // The native pager may still be attaching the home page when React reports its layout.
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => SplashScreen.hide());
+  });
 }
 
 function Root() {
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider style={{ backgroundColor: C.paper }}>
       <SafeAreaView style={{ flex: 1, backgroundColor: C.paper }}>
         <StatusBar barStyle="dark-content" backgroundColor={C.paper} />
-        <App onStartupLayout={hideSplash} />
+        <App onStartupLayout={hideSplashAfterLayout} />
       </SafeAreaView>
     </SafeAreaProvider>
   );

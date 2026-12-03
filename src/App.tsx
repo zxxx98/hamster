@@ -1465,7 +1465,9 @@ export default function App({
           >
           <ScrollView
             ref={homeScrollRef}
-            onContentSizeChange={onStartupLayout}
+            onContentSizeChange={(width, height) => {
+              if (width > 0 && height > 0) onStartupLayout?.();
+            }}
             nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
