@@ -4,6 +4,7 @@ import { ArrowLeft, Check, Hourglass, Minus, Plus, ShoppingBasket, X } from "luc
 import { ItemVisual } from "./Art";
 import { KeyboardAwareScrollView, KeyboardLift, useKeyboardInputFocus } from "./KeyboardAvoid";
 import { daysLeft, expText, getItemTags, Item } from "./model";
+import { matchesItemQuery } from "./search";
 import { PurchaseReceipt, type ReceiptRow } from "./PurchaseReceipt";
 import { preparePurchaseShare } from "./purchaseShare";
 import { between, box, Btn, C, Empty, Field, font, Primary, row, T, TagPill } from "./ui";
@@ -63,7 +64,6 @@ export function PurchaseList({
   const sharingRef = useRef(false);
   useEffect(() => setError(""), [step]);
   const alreadyAdded = new Set(lines.map(({ item }) => item.id));
-  const q = query.trim().toLowerCase();
   const unadded = step === "picker" ? inventory.filter((item) => !alreadyAdded.has(item.id)) : [];
   const pickerTagCounts = new Map<string, number>();
   for (const item of unadded) {
@@ -80,10 +80,7 @@ export function PurchaseList({
   const available = step === "picker" ? unadded.filter((item) => {
     const tags = getItemTags(item);
     if (selectedTag !== "全部" && !tags.includes(selectedTag)) return false;
-    if (!q) return true;
-    return [item.name, item.room, item.place, item.barcode, ...tags].some(
-      (value) => value.toLowerCase().includes(q),
-    );
+    return matchesItemQuery(item, query).matched;
   }) : [];
 
   const onImage = useCallback((data: string) => {
@@ -224,7 +221,7 @@ export function PurchaseList({
           )}
           {step === "picker" && (
             <>
-              <Field label="搜索物品簿" placeholder="物品名称、位置、标签或条码" value={query} onChange={setQuery} />
+              <Field label="搜索物品簿" placeholder="物品名称、症状、位置、标签或条码" value={query} onChange={setQuery} />
               {pickerTags.length > 0 && (
                 <ScrollView
                   horizontal

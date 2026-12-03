@@ -70,11 +70,13 @@ export const ItemList = memo(function ItemList({
   days,
   onItem,
   empty = "这里还没有物品",
+  noteHints,
 }: {
   items: Item[];
   days: number;
   onItem: (i: Item) => void;
   empty?: string;
+  noteHints?: Record<string, string>;
 }) {
   return items.length ? (
     <View style={{ ...box, backgroundColor: C.white, paddingHorizontal: 13 }}>
@@ -117,6 +119,11 @@ export const ItemList = memo(function ItemList({
                   {it.place ? " / " + it.place : ""}
                 </T>
               </View>
+              {!!noteHints?.[it.id] && (
+                <T color={C.muted} size={11} lines={1} style={{ marginTop: 1 }}>
+                  {noteHints[it.id]}
+                </T>
+              )}
             </View>
             <View style={{ alignItems: "flex-end", flexShrink: 0, gap: 5 }}>
               <T size={13} w="700">

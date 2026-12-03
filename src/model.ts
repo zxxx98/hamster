@@ -21,6 +21,7 @@ export type Item = {
   expiry: string;
   kind: string;
   tags?: string[];
+  note?: string;
   icon?: string;
   image?: string;
   barcode: string;
@@ -260,6 +261,26 @@ export function applyTagOps(tags: string[] | undefined, ops: TagOp[]): string[] 
   }
   return cur;
 }
+export const MAX_NOTE_LENGTH = 300;
+export function normalizeNote(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!cleaned) return "";
+  return Array.from(cleaned).slice(0, MAX_NOTE_LENGTH).join("").trim();
+}
+export function getItemNote(item: Pick<Item, "note">): string {
+  return normalizeNote(item.note);
+}
+export function isMedicineItem(item: Pick<Item, "tags" | "kind">): boolean {
+  return (
+    getItemTags(item).some((t) =>
+      /^(药品|药物|医药|常备药|急救药)$/.test(t),
+    ) || item.kind === "med"
+  );
+}
 export const localDate = (d = new Date()) =>
   [
     d.getFullYear(),
@@ -294,6 +315,7 @@ export const newItem = (defaultRoom = "厨房"): Item => ({
   expiry: "",
   kind: "box",
   tags: [],
+  note: "",
   icon: "",
   image: "",
   barcode: "",
@@ -310,21 +332,44 @@ export function seed(): Item[] {
     number,
     string,
     string[],
+    string,
   ][] = [
-    ["每日鲜牛奶", "厨房", "冰箱冷藏层", 2, "盒", 0, 3, "milk", ["食品", "常备"]],
-    ["原木抽纸", "客厅", "电视柜下层", 1, "包", 2, 0, "tissue", ["日用", "常备", "囤货"]],
-    ["特级初榨橄榄油", "厨房", "调味品柜", 1, "瓶", 0, 120, "oil", ["食品"]],
-    ["燕麦酸奶", "厨房", "冰箱冷藏层", 4, "杯", 0, 5, "milk", ["食品"]],
-    ["氨基酸洗手液", "卫生间", "洗手台下", 1, "瓶", 1, 0, "soap", ["日用", "清洁"]],
-    ["维生素 C", "卧室", "床头柜", 1, "瓶", 0, 7, "med", ["药品", "常备"]],
-    ["厨房纸巾", "厨房", "水槽下柜", 3, "卷", 1, 0, "tissue", ["日用", "清洁"]],
-    ["换季收纳袋", "储藏室", "置物架上层", 5, "个", 1, 0, "box", ["日用", "换季"]],
-    ["备用口罩", "玄关", "鞋柜抽屉", 10, "只", 3, 0, "box", ["日用", "应急"]],
-    ["洗衣液", "卫生间", "洗衣机旁", 2, "瓶", 0, 180, "soap", ["清洁", "囤货"]],
-    ["碱性电池", "客厅", "电视柜抽屉", 8, "节", 2, 0, "box", ["日用", "应急"]],
-    ["急救敷贴", "卧室", "药箱", 9, "片", 2, 280, "med", ["药品", "应急"]],
+    ["每日鲜牛奶", "厨房", "冰箱冷藏层", 2, "盒", 0, 3, "milk", ["食品", "常备"], "开封后需冷藏并尽快饮用"],
+    ["原木抽纸", "客厅", "电视柜下层", 1, "包", 2, 0, "tissue", ["日用", "常备", "囤货"], ""],
+    ["特级初榨橄榄油", "厨房", "调味品柜", 1, "瓶", 0, 120, "oil", ["食品"], ""],
+    ["燕麦酸奶", "厨房", "冰箱冷藏层", 4, "杯", 0, 5, "milk", ["食品"], ""],
+    ["氨基酸洗手液", "卫生间", "洗手台下", 1, "瓶", 1, 0, "soap", ["日用", "清洁"], ""],
+    [
+      "维生素 C",
+      "卧室",
+      "床头柜",
+      1,
+      "瓶",
+      0,
+      7,
+      "med",
+      ["药品", "常备"],
+      "补充维生素C，辅助缓解感冒期免疫力下降、口腔溃疡；成人每日1片，温水送服",
+    ],
+    ["厨房纸巾", "厨房", "水槽下柜", 3, "卷", 1, 0, "tissue", ["日用", "清洁"], ""],
+    ["换季收纳袋", "储藏室", "置物架上层", 5, "个", 1, 0, "box", ["日用", "换季"], ""],
+    ["备用口罩", "玄关", "鞋柜抽屉", 10, "只", 3, 0, "box", ["日用", "应急"], ""],
+    ["洗衣液", "卫生间", "洗衣机旁", 2, "瓶", 0, 180, "soap", ["清洁", "囤货"], ""],
+    ["碱性电池", "客厅", "电视柜抽屉", 8, "节", 2, 0, "box", ["日用", "应急"], "5号 AA，适用于遥控器、挂钟"],
+    [
+      "急救敷贴",
+      "卧室",
+      "药箱",
+      9,
+      "片",
+      2,
+      280,
+      "med",
+      ["药品", "应急"],
+      "用于小面积擦伤、割伤、破皮等轻微外伤止血与创面保护；清洁伤口后贴敷，每日更换",
+    ],
   ];
-  return rows.map(([name, room, place, quantity, unit, min, days, kind, tags], i) => {
+  return rows.map(([name, room, place, quantity, unit, min, days, kind, tags, note], i) => {
     const d = new Date();
     d.setDate(d.getDate() + days);
     return {
@@ -339,6 +384,7 @@ export function seed(): Item[] {
       expiry: days ? localDate(d) : "",
       kind,
       tags,
+      note,
       updated: Date.now() - i * 60000,
     };
   });
@@ -371,6 +417,7 @@ export function validateList(x: unknown): x is Item[] {
         Number.isFinite(r.updated) &&
         (!r.expiry || validDate(r.expiry)) &&
         (!("icon" in r) || typeof r.icon === "string") &&
+        (!("note" in r) || r.note === undefined || typeof r.note === "string") &&
         (!("tags" in r) ||
           r.tags === undefined ||
           (Array.isArray(r.tags) &&

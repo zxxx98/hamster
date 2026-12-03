@@ -21,6 +21,7 @@ import {
   Search,
   Sparkles,
   Tag,
+  FileText,
   X,
 } from "lucide-react-native";
 import {
@@ -40,7 +41,11 @@ import {
 import {
   Item,
   MAX_ITEM_TAGS,
+  MAX_NOTE_LENGTH,
+  getItemNote,
   getItemTags,
+  isMedicineItem,
+  normalizeNote,
   normalizeTag,
   normalizeTags,
   validDate,
@@ -445,15 +450,25 @@ export function Editor({
   availableRooms,
   spacePlaces,
   availableTags,
+  onSuggestNote,
   onSave,
 }: {
   item: Item;
   availableRooms: string[];
   spacePlaces: Record<string, string[]>;
   availableTags: string[];
+  onSuggestNote?: (
+    name: string,
+    isMed: boolean,
+    signal: AbortSignal,
+  ) => Promise<{ note: string; isMedicine: boolean }>;
   onSave: (i: Item) => void;
 }) {
-  const [v, set] = useState<Item>(() => ({ ...item, tags: getItemTags(item) })),
+  const [v, set] = useState<Item>(() => ({
+      ...item,
+      tags: getItemTags(item),
+      note: getItemNote(item),
+    })),
     [custom, setCustom] = useState(() => !availableRooms.includes(item.room)),
     [amount, setAmount] = useState(String(v.quantity)),
     [minimum, setMinimum] = useState(String(v.min)),
@@ -462,12 +477,67 @@ export function Editor({
     [showTags, setShowTags] = useState(false),
     [newTag, setNewTag] = useState(""),
     [tagError, setTagError] = useState(""),
+    [showNote, setShowNote] = useState(false),
+    [suggesting, setSuggesting] = useState(false),
+    [noteErr, setNoteErr] = useState(""),
     [showMore, setShowMore] = useState(false);
+  const noteInputRef = useRef<TextInput>(null);
+  const onNoteFocus = useKeyboardInputFocus(noteInputRef);
+  const suggestAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => suggestAbortRef.current?.abort(), []);
   const change = (k: keyof Item, val: string) =>
     set((a) => ({ ...a, [k]: val }));
 
   const currentTags = getItemTags(v);
   const candidateTags = normalizeTags([...currentTags, ...availableTags]);
+  const isMed = isMedicineItem(v);
+  const currentNote = getItemNote(v);
+  const noteTitle = isMed ? "适应症与备注" : "用途与备注";
+  const noteSummary = currentNote
+    ? currentNote.replace(/\s+/g, " ")
+    : isMed
+      ? "选填，记录适应症、用法或注意事项"
+      : "选填，记录用途、规格或注意事项";
+
+  async function handleSuggestNote() {
+    if (!onSuggestNote || suggesting) return;
+    const cleanName = v.name.trim();
+    if (!cleanName) {
+      setNoteErr("请先填写物品名称");
+      return;
+    }
+    suggestAbortRef.current?.abort();
+    const ac = new AbortController();
+    suggestAbortRef.current = ac;
+    setSuggesting(true);
+    setNoteErr("");
+    try {
+      const res = await onSuggestNote(cleanName, isMed, ac.signal);
+      if (ac.signal.aborted) return;
+      set((prev) => {
+        const prevTags = getItemTags(prev);
+        const nextTags =
+          res.isMedicine &&
+          !isMedicineItem(prev) &&
+          prevTags.length < MAX_ITEM_TAGS
+            ? normalizeTags([...prevTags, "药品"], MAX_ITEM_TAGS)
+            : prevTags;
+        return {
+          ...prev,
+          note: normalizeNote(res.note),
+          tags: nextTags,
+        };
+      });
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        setNoteErr(e instanceof Error ? e.message : "补全失败，请稍后重试");
+      }
+    } finally {
+      if (suggestAbortRef.current === ac) {
+        setSuggesting(false);
+      }
+    }
+  }
 
   function toggleTag(tagName: string) {
     if (currentTags.includes(tagName)) {
@@ -541,6 +611,7 @@ export function Editor({
       quantity: Number(amount),
       min: Number(minimum),
       tags: getItemTags(v),
+      note: getItemNote(v),
       updated: Date.now(),
     });
   }
@@ -703,6 +774,94 @@ export function Editor({
         )}
       </EditorDisclosure>
       <EditorDisclosure
+        title={noteTitle}
+        summary={noteSummary}
+        expanded={showNote}
+        onToggle={() => setShowNote((open) => !open)}
+      >
+        <View style={[between, { gap: 8 }]}>
+          <T size={13} w="700">
+            {isMed ? "适应症与用法备注" : "用途与备注"}
+          </T>
+          {onSuggestNote && (
+            <Btn
+              label={isMed ? "AI 补全适应症" : "AI 补全说明"}
+              disabled={suggesting}
+              onPress={() => void handleSuggestNote()}
+              style={{
+                backgroundColor: C.green,
+                borderWidth: 1.2,
+                borderColor: C.line,
+                borderRadius: 14,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                ...row,
+                gap: 4,
+              }}
+            >
+              <Sparkles size={13} color={C.ink} />
+              <T size={12} w="700">
+                {suggesting
+                  ? "补全中…"
+                  : isMed
+                    ? "AI 补全适应症"
+                    : "AI 补全说明"}
+              </T>
+            </Btn>
+          )}
+        </View>
+        <TextInput
+          ref={noteInputRef}
+          onFocus={onNoteFocus}
+          multiline
+          textAlignVertical="top"
+          maxLength={MAX_NOTE_LENGTH}
+          accessibilityLabel={noteTitle}
+          placeholder={
+            isMed
+              ? "例如 发烧、头痛、牙痛；成人一次1粒，饭后服"
+              : "例如 规格、适用型号、购买渠道或注意事项"
+          }
+          placeholderTextColor="#93958b"
+          value={v.note || ""}
+          onChangeText={(s) => {
+            change("note", s);
+            if (noteErr) setNoteErr("");
+          }}
+          style={{
+            ...box,
+            borderColor: "#c1c4b6",
+            backgroundColor: C.white,
+            fontFamily: font,
+            color: C.ink,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            fontSize: 14,
+            lineHeight: 20,
+            minHeight: 88,
+            minWidth: 0,
+            width: "100%",
+          }}
+        />
+        <View style={[between, { gap: 8 }]}>
+          {isMed ? (
+            <T size={11} color={C.muted} style={{ flex: 1 }}>
+              搜发烧、拉肚子等口语症状也会自动匹配
+            </T>
+          ) : (
+            <View />
+          )}
+          <T size={11} color={C.muted}>
+            {Array.from(v.note || "").length}/{MAX_NOTE_LENGTH}
+          </T>
+        </View>
+        {!!noteErr && (
+          <T size={12} color={C.red}>
+            {noteErr}
+          </T>
+        )}
+      </EditorDisclosure>
+      <EditorDisclosure
         title="更多选项"
         summary="到期日、补货线、条码、图片和图标"
         expanded={showMore}
@@ -760,6 +919,8 @@ export function Detail({
   const [confirm, ask] = useState(false);
   const left = daysLeft(item.expiry);
   const tags = getItemTags(item);
+  const note = getItemNote(item);
+  const isMed = isMedicineItem(item);
   return (
     <View style={{ gap: 17 }}>
       <View style={[row, { gap: 16 }]}>
@@ -878,7 +1039,69 @@ export function Detail({
             </T>
           )}
         </View>
+        {note ? (
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: C.gray,
+              paddingTop: 12,
+              gap: 6,
+            }}
+          >
+            <View style={[row, { gap: 7 }]}>
+              <View style={{ flexShrink: 0 }}>
+                <FileText size={16} color={C.muted} />
+              </View>
+              <T color={C.muted} size={13}>
+                {isMed ? "适应症与备注" : "用途与备注"}
+              </T>
+            </View>
+            <T
+              size={13}
+              style={
+                Platform.OS === "web"
+                  ? ([
+                      { lineHeight: 20 },
+                      {
+                        overflowWrap: "anywhere",
+                        wordBreak: "break-word",
+                      } as TextStyle,
+                    ] as TextStyle[])
+                  : { lineHeight: 20 }
+              }
+            >
+              {note}
+            </T>
+          </View>
+        ) : isMed ? (
+          <View style={[between, { gap: 12, alignItems: "flex-start" }]}>
+            <View style={[row, { gap: 7, flexShrink: 0 }]}>
+              <View style={{ flexShrink: 0 }}>
+                <FileText size={16} color={C.muted} />
+              </View>
+              <T color={C.muted} size={13}>
+                适应症与备注
+              </T>
+            </View>
+            <T
+              w="600"
+              size={13}
+              style={{ flex: 1, minWidth: 0, textAlign: "right" }}
+            >
+              未填写
+            </T>
+          </View>
+        ) : null}
       </View>
+      {isMed && !!note && (
+        <T
+          size={11}
+          color={C.muted}
+          style={{ marginTop: -8, paddingHorizontal: 4 }}
+        >
+          备注仅供家庭整理查找，具体用药请以说明书或医嘱为准
+        </T>
+      )}
       <View style={[between, { gap: 12 }]}>
         <T w="700" style={{ flexShrink: 0 }}>
           现有数量

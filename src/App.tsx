@@ -76,7 +76,9 @@ import {
   defaults,
   defaultPresetTags,
   normalizeSpacePlaces,
+  normalizeNote,
   normalizeTags,
+  getItemNote,
   getItemTags,
   sameTags,
   applyTagOps,
@@ -108,7 +110,8 @@ import {
   schedule,
 } from "./device";
 import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
-import { syncItems, identify } from "./sync";
+import { syncItems, identify, suggestItemNote } from "./sync";
+import { matchesItemQuery, noteSnippet, quickSymptoms } from "./search";
 import { lookupBarcode } from "./barcode";
 import {
   ReleaseInfo,
@@ -192,17 +195,23 @@ const ItemsTab = memo(function ItemsTab({
   searchInputRef: RefObject<TextInput | null>;
   scrollRef: RefObject<ScrollView | null>;
 }) {
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((i) => {
-      if (room !== "全部" && i.room !== room) return false;
+  const { filtered, noteHints } = useMemo(() => {
+    const list: Item[] = [];
+    const hints: Record<string, string> = {};
+    const hasQuery = Boolean(query.trim());
+    for (const i of items) {
+      if (room !== "全部" && i.room !== room) continue;
       const tags = getItemTags(i);
-      if (tag !== "全部" && !tags.includes(tag)) return false;
-      if (!q) return true;
-      return [i.name, i.room, i.place, i.barcode, ...tags].some((v) =>
-        v.toLowerCase().includes(q),
-      );
-    });
+      if (tag !== "全部" && !tags.includes(tag)) continue;
+      const { matched, noteHit } = matchesItemQuery(i, query);
+      if (!matched) continue;
+      list.push(i);
+      if (hasQuery && noteHit) {
+        const note = getItemNote(i);
+        if (note) hints[i.id] = noteSnippet(note, query);
+      }
+    }
+    return { filtered: list, noteHints: hints };
   }, [items, room, tag, query]);
 
   const filterTags = useMemo(
@@ -242,10 +251,14 @@ const ItemsTab = memo(function ItemsTab({
           </View>
           <TextInput
             ref={searchInputRef}
-            accessibilityLabel="搜索物品、位置或标签"
+            accessibilityLabel="搜索物品、症状、位置或标签"
             value={query}
             onChangeText={onQuery}
-            placeholder="搜索物品、位置、标签或条码"
+            placeholder={
+              tag === "药品"
+                ? "搜索药名、症状（如发烧、拉肚子）或位置"
+                : "搜索物品、症状、位置、标签或条码"
+            }
             placeholderTextColor={C.muted}
             style={{
               flex: 1,
@@ -303,11 +316,40 @@ const ItemsTab = memo(function ItemsTab({
               ))}
             </ScrollView>
           )}
+          {tag === "药品" && (
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              style={{ flexGrow: 0 }}
+              contentContainerStyle={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingRight: 4,
+              }}
+            >
+              <T size={11} w="700" color={C.muted}>
+                按症状
+              </T>
+              {quickSymptoms.map((sym) => (
+                <TagPill
+                  key={sym}
+                  title={sym}
+                  active={query.trim() === sym}
+                  label={"按症状搜索 " + sym}
+                  onPress={() => onQuery(query.trim() === sym ? "" : sym)}
+                />
+              ))}
+            </ScrollView>
+          )}
         </View>
         <ItemList
           items={filtered}
           days={days}
           onItem={onItem}
+          noteHints={query.trim() ? noteHints : undefined}
           empty="没有找到匹配的物品"
         />
       </View>
@@ -541,7 +583,8 @@ function itemsChanged(a: Item[], b: Item[]): boolean {
       x.min !== y.min ||
       x.unit !== y.unit ||
       x.barcode !== y.barcode ||
-      !sameTags(x.tags, y.tags)
+      !sameTags(x.tags, y.tags) ||
+      normalizeNote(x.note) !== normalizeNote(y.note)
     ) {
       return true;
     }
@@ -1334,6 +1377,7 @@ export default function App({
           unit: o.unit,
           expiry: validDate(o.expiry) ? o.expiry : "",
           tags: o.tags,
+          note: o.note,
         });
         setModal("edit");
         message("识别完成，请核对后保存");
@@ -1852,6 +1896,12 @@ export default function App({
                   availableRooms={allRooms}
                   spacePlaces={s.spacePlaces}
                   availableTags={allTags}
+                  onSuggestNote={
+                    aiConfigured
+                      ? (name, isMed, signal) =>
+                          suggestItemNote(name, s, { isMedicine: isMed, signal })
+                      : undefined
+                  }
                   onSave={(i) => {
                     save(i);
                     close();
@@ -1880,7 +1930,7 @@ export default function App({
                 <View style={{ gap: 14 }}>
                   {!aiConfigured && (
                     <T style={ss.hint}>
-                      拍下包装正面，识别名称、单位、标签和可见的到期日。保存前可以逐项修改。
+                      拍下包装正面，识别名称、单位、标签、适应症备注和可见的到期日。保存前可以逐项修改。
                     </T>
                   )}
                   {photo && (
