@@ -1,5 +1,5 @@
 import { Sha256 } from "@aws-crypto/sha256-js";
-import { decode as decodeBase64 } from "base-64";
+import { decode as decodeBase64, encode as encodeBase64 } from "base-64";
 import * as FileSystem from "expo-file-system/legacy";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { AssetRecord, isValidAssetId } from "./model";
@@ -46,6 +46,15 @@ export function base64ToBytes(b64: string): Uint8Array {
     bytes[i] = bin.charCodeAt(i);
   }
   return bytes;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return encodeBase64(parts.join(""));
 }
 
 export async function sha256Hex(data: Uint8Array | string): Promise<string> {
@@ -195,6 +204,52 @@ export async function finalizeDownloadedAsset(
     byteSize: info.size,
     localUri: targetUri,
     uploaded: true,
+    createdAt: Date.now(),
+  };
+}
+
+export async function getLocalAssetsSummary(
+  assetIds: string[],
+): Promise<{ count: number; totalBytes: number }> {
+  const uniqueIds = [...new Set(assetIds.filter((id) => isValidAssetId(id)))];
+  let count = 0;
+  let totalBytes = 0;
+  for (const id of uniqueIds) {
+    const uri = assetLocalUri(id);
+    if (!uri) continue;
+    const info = await FileSystem.getInfoAsync(uri);
+    if (info.exists && !info.isDirectory && info.size > 0) {
+      count += 1;
+      totalBytes += info.size;
+    }
+  }
+  return { count, totalBytes };
+}
+
+export async function restoreAssetFromBytes(
+  assetId: string,
+  bytes: Uint8Array,
+  mime = "image/jpeg",
+): Promise<AssetRecord> {
+  if (!isValidAssetId(assetId)) throw Error("图片标识格式无效");
+  if (bytes.byteLength <= 0) throw Error("图片数据为空");
+  const digest = await sha256Hex(bytes);
+  if (digest !== assetId) throw Error("图片校验失败");
+  await ensureAssetsDir();
+  const targetUri = assetLocalUri(assetId);
+  const existing = await FileSystem.getInfoAsync(targetUri);
+  if (!existing.exists || existing.isDirectory || existing.size <= 0) {
+    await FileSystem.writeAsStringAsync(targetUri, bytesToBase64(bytes), {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+  }
+  notifyAssetReady(assetId);
+  return {
+    assetId,
+    mime: mime.startsWith("image/") ? mime : "image/jpeg",
+    byteSize: bytes.byteLength,
+    localUri: targetUri,
+    uploaded: false,
     createdAt: Date.now(),
   };
 }

@@ -1,5 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Switch, View } from "react-native";
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  Switch,
+  View,
+} from "react-native";
 import {
   Bell,
   Sparkles,
@@ -15,6 +21,10 @@ import {
   Download,
   Tags,
   Cloud,
+  DatabaseBackup,
+  FolderDown,
+  FolderUp,
+  AlertTriangle,
 } from "lucide-react-native";
 import {
   C,
@@ -31,8 +41,11 @@ import {
 } from "./ui";
 import {
   BarcodeProvider,
+  Item,
+  PresetTagRecord,
   ServiceId,
   Settings,
+  SpaceRecord,
   TagOp,
   applyTagOps,
   getServiceSummary,
@@ -41,6 +54,14 @@ import {
   sanitizeBarcodeSettings,
   sanitizeUpdateSettings,
 } from "./model";
+import { getLocalAssetsSummary } from "./assets";
+import {
+  ImportMode,
+  ParsedBackup,
+  formatLocalDateTime,
+  pickAndParseBackupFile,
+  planImport,
+} from "./backup";
 import {
   CURRENT_VERSION,
   DownloadProgress,
@@ -55,7 +76,9 @@ import {
 type Props = {
   s: Settings;
   spacePlaces: Record<string, string[]>;
-  open: (f: "days" | "spaces" | "tags" | "services" | "update") => void;
+  open: (
+    f: "days" | "spaces" | "tags" | "services" | "backup" | "update",
+  ) => void;
   toggle: () => void;
   count: number;
   tagCount: number;
@@ -184,6 +207,12 @@ export const SettingsPage = memo(function SettingsPage({
     },
   ];
   const systemRows: SettingsRow[] = [
+    {
+      icon: DatabaseBackup,
+      label: "导入与导出数据",
+      sub: "导出或导入 ZIP 备份压缩包（含数据与图片）",
+      fn: () => open("backup"),
+    },
     {
       icon: Cloud,
       label: "云端与识别服务",
@@ -1469,6 +1498,453 @@ export function UpdateModal({
           保存加速地址
         </T>
       </Btn>
+    </View>
+  );
+}
+
+export type ImportResultStats = {
+  addedItems: number;
+  updatedItems: number;
+  keptItems: number;
+  removedItems: number;
+  restoredAssets: number;
+  skippedAssets: number;
+};
+
+type DataTransferModalProps = {
+  items: Item[];
+  spaces: SpaceRecord[];
+  presetTags: PresetTagRecord[];
+  onExportZip: () => Promise<{ itemCount: number; assetCount: number }>;
+  onSaveZipToFolder: () => Promise<{ canceled: boolean; savedName: string }>;
+  onImportBackup: (
+    backup: ParsedBackup,
+    mode: ImportMode,
+  ) => Promise<ImportResultStats>;
+  onNotice: (msg: string) => void;
+};
+
+type BusyAction = "" | "export-zip" | "save-zip" | "pick" | "import";
+
+export function DataTransferModal({
+  items,
+  spaces,
+  presetTags,
+  onExportZip,
+  onSaveZipToFolder,
+  onImportBackup,
+  onNotice,
+}: DataTransferModalProps) {
+  const [assetSummary, setAssetSummary] = useState<{
+    count: number;
+    totalBytes: number;
+  } | null>(null);
+  const [busyAction, setBusyAction] = useState<BusyAction>("");
+  const [error, setError] = useState("");
+  const [pendingImport, setPendingImport] = useState<{
+    filename: string;
+    backup: ParsedBackup;
+  } | null>(null);
+  const [importMode, setImportMode] = useState<ImportMode>("merge");
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const liveItems = useMemo(() => items.filter((i) => !i.deleted), [items]);
+  const liveSpaces = useMemo(() => spaces.filter((s) => !s.deleted), [spaces]);
+  const livePresetTags = useMemo(
+    () => presetTags.filter((t) => !t.deleted),
+    [presetTags],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const ids = liveItems.map((i) => i.imageAssetId).filter(Boolean);
+    if (ids.length === 0) {
+      setAssetSummary({ count: 0, totalBytes: 0 });
+      return;
+    }
+    void getLocalAssetsSummary(ids)
+      .then((res) => {
+        if (active) setAssetSummary(res);
+      })
+      .catch(() => {
+        if (active) setAssetSummary({ count: 0, totalBytes: 0 });
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveItems]);
+
+  const importPlan = useMemo(
+    () =>
+      pendingImport
+        ? planImport(
+            {
+              items: liveItems,
+              spaces: liveSpaces,
+              presetTags: livePresetTags,
+            },
+            pendingImport.backup,
+            importMode,
+          )
+        : null,
+    [pendingImport, liveItems, liveSpaces, livePresetTags, importMode],
+  );
+
+  async function handleExportZip() {
+    if (busyAction) return;
+    setError("");
+    setBusyAction("export-zip");
+    try {
+      const res = await onExportZip();
+      if (!aliveRef.current) return;
+      onNotice(
+        res.assetCount > 0
+          ? `已导出备份压缩包（含 ${res.assetCount} 张图片）`
+          : "已导出备份压缩包",
+      );
+    } catch (e) {
+      if (!aliveRef.current) return;
+      setError(e instanceof Error ? e.message : "导出备份失败，请重试");
+    } finally {
+      if (aliveRef.current) setBusyAction("");
+    }
+  }
+
+  async function handleSaveZipToFolder() {
+    if (busyAction) return;
+    setError("");
+    setBusyAction("save-zip");
+    try {
+      const res = await onSaveZipToFolder();
+      if (!aliveRef.current) return;
+      if (!res.canceled) {
+        onNotice(`已保存到文件夹：${res.savedName}`);
+      }
+    } catch (e) {
+      if (!aliveRef.current) return;
+      setError(e instanceof Error ? e.message : "保存备份压缩包失败，请重试");
+    } finally {
+      if (aliveRef.current) setBusyAction("");
+    }
+  }
+
+  async function handlePickFile() {
+    if (busyAction) return;
+    setError("");
+    setBusyAction("pick");
+    try {
+      const res = await pickAndParseBackupFile();
+      if (!aliveRef.current || res.canceled) return;
+      setPendingImport({ filename: res.filename, backup: res.backup });
+      setImportMode("merge");
+    } catch (e) {
+      if (!aliveRef.current) return;
+      setError(e instanceof Error ? e.message : "读取备份文件失败，请重试");
+    } finally {
+      if (aliveRef.current) setBusyAction("");
+    }
+  }
+
+  async function handleConfirmImport() {
+    if (busyAction || !pendingImport) return;
+    setError("");
+    setBusyAction("import");
+    const activeMode = importMode;
+    try {
+      const stats = await onImportBackup(pendingImport.backup, activeMode);
+      if (!aliveRef.current) return;
+      setPendingImport(null);
+      const skippedNote =
+        stats.skippedAssets > 0
+          ? `（${stats.skippedAssets} 张图片校验跳过）`
+          : "";
+      if (activeMode === "merge") {
+        onNotice(
+          `导入完成：新增 ${stats.addedItems} 种，更新 ${stats.updatedItems} 种物品${skippedNote}`,
+        );
+      } else {
+        onNotice(
+          `恢复完成：已导入 ${stats.addedItems + stats.updatedItems} 种物品${skippedNote}`,
+        );
+      }
+    } catch (e) {
+      if (!aliveRef.current) return;
+      setError(e instanceof Error ? e.message : "导入数据失败，请重试");
+    } finally {
+      if (aliveRef.current) setBusyAction("");
+    }
+  }
+
+  const exportedAtText = pendingImport?.backup.exportedAt
+    ? formatLocalDateTime(pendingImport.backup.exportedAt)
+    : "";
+
+  return (
+    <View style={{ gap: 14 }}>
+      <View
+        style={{
+          ...box,
+          backgroundColor: "#f3f1e7",
+          borderColor: "#dedbc9",
+          padding: 15,
+          gap: 4,
+        }}
+      >
+        <T size={16} w="800">
+          本机数据概览
+        </T>
+        <T size={12} color={C.muted}>
+          {liveItems.length} 种物品 · {liveSpaces.length} 个空间 ·{" "}
+          {livePresetTags.length} 个标签
+          {assetSummary && assetSummary.count > 0
+            ? ` · ${assetSummary.count} 张图片（${formatBytes(assetSummary.totalBytes)}）`
+            : ""}
+        </T>
+      </View>
+
+      <View style={{ ...ss.card, padding: 14, gap: 12 }}>
+        <T size={15} w="800">
+          导出数据
+        </T>
+        <T style={ss.hint}>
+          打包导出为 .zip 压缩包，包含全部物品、收纳空间、常用标签及本地图片文件（images/ 目录）。不含 AI 与条码库密钥，可放心保存或发给家人。
+        </T>
+        {assetSummary === null ? (
+          <T size={12} color={C.muted}>
+            正在统计本地图片体积…
+          </T>
+        ) : assetSummary.count > 0 ? (
+          <T size={12} color={C.muted}>
+            当前共 {assetSummary.count} 张本地图片（约{" "}
+            {formatBytes(assetSummary.totalBytes)}），将一并打包进压缩包。
+          </T>
+        ) : null}
+
+        <Primary
+          label={
+            busyAction === "export-zip"
+              ? "正在打包备份…"
+              : "导出备份压缩包（ZIP）"
+          }
+          disabled={Boolean(busyAction)}
+          onPress={() => void handleExportZip()}
+        />
+
+        {Platform.OS === "android" && (
+          <Btn
+            label="保存到文件夹"
+            disabled={Boolean(busyAction)}
+            onPress={() => void handleSaveZipToFolder()}
+            style={{
+              ...box,
+              minHeight: 44,
+              borderColor: "#d1d3c7",
+              backgroundColor: C.paper,
+              paddingHorizontal: 12,
+              ...row,
+              justifyContent: "center",
+              gap: 6,
+            }}
+          >
+            <FolderDown size={15} color={C.ink} />
+            <T size={13} w="700">
+              {busyAction === "save-zip" ? "正在保存…" : "保存到文件夹"}
+            </T>
+          </Btn>
+        )}
+      </View>
+
+      <View style={{ ...ss.card, padding: 14, gap: 12 }}>
+        <T size={15} w="800">
+          导入备份
+        </T>
+        <T style={ss.hint}>
+          选择屋簿导出的 .zip 备份压缩包，预览确认后再写入本机（自动还原图片）。
+        </T>
+
+        {!pendingImport || !importPlan ? (
+          <Btn
+            label="选择备份压缩包（ZIP）"
+            disabled={Boolean(busyAction)}
+            onPress={() => void handlePickFile()}
+            style={{
+              ...box,
+              backgroundColor: C.green,
+              minHeight: 44,
+              paddingVertical: 12,
+              paddingHorizontal: 14,
+              ...row,
+              justifyContent: "center",
+              gap: 7,
+            }}
+          >
+            <FolderUp size={16} color={C.ink} />
+            <T size={15} w="800">
+              {busyAction === "pick"
+                ? "正在读取压缩包…"
+                : "选择备份压缩包（ZIP）"}
+            </T>
+          </Btn>
+        ) : (
+          <View
+            style={{
+              ...box,
+              borderColor: "#d1d3c7",
+              backgroundColor: C.paper,
+              padding: 12,
+              gap: 10,
+            }}
+          >
+            <View style={[between, { gap: 8 }]}>
+              <T size={14} w="700" lines={1} style={{ flex: 1, minWidth: 0 }}>
+                {pendingImport.filename}
+              </T>
+              <Btn
+                label="重选备份文件"
+                disabled={Boolean(busyAction)}
+                onPress={() => void handlePickFile()}
+                style={{
+                  ...box,
+                  borderColor: "#d1d3c7",
+                  backgroundColor: C.white,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                }}
+              >
+                <T size={12} w="600">
+                  重选
+                </T>
+              </Btn>
+            </View>
+
+            <View style={{ gap: 3 }}>
+              {!!exportedAtText && (
+                <T size={12} color={C.muted}>
+                  导出时间：{exportedAtText}
+                  {pendingImport.backup.appVersion
+                    ? ` · v${pendingImport.backup.appVersion}`
+                    : ""}
+                </T>
+              )}
+              <T size={12} color={C.muted}>
+                包含 {importPlan.totalBackupItems} 种物品 ·{" "}
+                {importPlan.spaceCount} 个空间 · {importPlan.tagCount} 个标签
+                {importPlan.assetCount > 0
+                  ? ` · ${importPlan.assetCount} 张图片`
+                  : ""}
+              </T>
+            </View>
+
+            {pendingImport.backup.warnings.length > 0 && (
+              <View style={{ gap: 2 }}>
+                {pendingImport.backup.warnings.map((w, idx) => (
+                  <T key={idx} size={12} color="#8a661d">
+                    {w}
+                  </T>
+                ))}
+              </View>
+            )}
+
+            <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+              <Chip
+                title="合并导入（推荐）"
+                active={importMode === "merge"}
+                onPress={() => {
+                  if (!busyAction) setImportMode("merge");
+                }}
+              />
+              <Chip
+                title="覆盖恢复"
+                active={importMode === "replace"}
+                onPress={() => {
+                  if (!busyAction) setImportMode("replace");
+                }}
+              />
+            </View>
+
+            {importMode === "merge" ? (
+              <T size={12} color={C.muted} style={{ lineHeight: 19 }}>
+                保留现有数据，同 ID 物品按较新的更新时间合并，空间位置与常用标签自动去重合并。预计新增{" "}
+                {importPlan.addedItems} 种、更新 {importPlan.updatedItems}{" "}
+                种、保留现有 {importPlan.keptItems} 种物品。
+              </T>
+            ) : (
+              <View
+                style={{
+                  backgroundColor: "#fdf3f1",
+                  borderWidth: 1,
+                  borderColor: "#e5c3bd",
+                  borderRadius: 10,
+                  padding: 10,
+                  ...row,
+                  gap: 8,
+                  alignItems: "flex-start",
+                }}
+              >
+                <View style={{ marginTop: 2, flexShrink: 0 }}>
+                  <AlertTriangle size={15} color={C.red} />
+                </View>
+                <T size={12} color={C.red} style={{ flex: 1, lineHeight: 19 }}>
+                  覆盖恢复将替换当前本机全部 {liveItems.length}{" "}
+                  种物品、空间与标签为备份中的 {importPlan.totalBackupItems}{" "}
+                  种物品。此操作不可撤销。
+                </T>
+              </View>
+            )}
+
+            {importMode === "merge" ? (
+              <Primary
+                label={busyAction === "import" ? "正在导入…" : "确认合并导入"}
+                disabled={Boolean(busyAction)}
+                onPress={() => void handleConfirmImport()}
+              />
+            ) : (
+              <Btn
+                label="确认覆盖恢复"
+                disabled={Boolean(busyAction)}
+                onPress={() => void handleConfirmImport()}
+                style={{
+                  ...box,
+                  borderColor: C.red,
+                  backgroundColor: "#faefec",
+                  padding: 13,
+                  alignItems: "center",
+                }}
+              >
+                <T w="800" size={15} color={C.red}>
+                  {busyAction === "import" ? "正在恢复…" : "确认覆盖恢复"}
+                </T>
+              </Btn>
+            )}
+
+            <Btn
+              disabled={Boolean(busyAction)}
+              onPress={() => {
+                setPendingImport(null);
+                setError("");
+              }}
+              style={{ alignItems: "center", padding: 6 }}
+            >
+              <T size={13} color={C.muted}>
+                取消导入
+              </T>
+            </Btn>
+          </View>
+        )}
+      </View>
+
+      {!!error && (
+        <T color={C.red} size={13}>
+          {error}
+        </T>
+      )}
     </View>
   );
 }

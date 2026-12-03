@@ -97,7 +97,14 @@ import {
   ServiceConfig,
   BarcodeConfig,
   UpdateModal,
+  DataTransferModal,
 } from "./Settings";
+import {
+  applyBackupImport,
+  prepareBackupZip,
+  saveBackupZipToDirectory,
+  shareBackupZip,
+} from "./backup";
 import {
   readSettings,
   writeSettings,
@@ -137,6 +144,7 @@ type Modal =
   | "tags"
   | "services"
   | "barcode"
+  | "backup"
   | "update"
   | null;
 const titleMap = {
@@ -158,6 +166,7 @@ const labels = {
   tags: "标签管理",
   services: "云端与识别服务",
   barcode: "商品条码库",
+  backup: "导入与导出数据",
   update: "应用更新",
 };
 const roomIcons = [Milk, Bath, Sofa, BedDouble, Archive, DoorOpen];
@@ -676,6 +685,17 @@ export default function App({
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => toast(""), 3600);
   }, []);
+  const runSerialized = useCallback(
+    <T,>(fn: () => Promise<T>): Promise<T> => {
+      const task = writes.current.then(fn);
+      writes.current = task.then(
+        () => undefined,
+        () => undefined,
+      );
+      return task;
+    },
+    [],
+  );
   useEffect(() => {
     let live = true;
     async function load() {
@@ -1294,7 +1314,7 @@ export default function App({
     }
   }
   const openConfig = useCallback(
-    (m: "days" | "spaces" | "tags" | "services" | "update") => {
+    (m: "days" | "spaces" | "tags" | "services" | "backup" | "update") => {
       backAI(false);
       backScan(false);
       backServices(false);
@@ -2026,6 +2046,46 @@ export default function App({
                   initialInfo={availableUpdate}
                   onChecked={setAvailableUpdate}
                   onUpdateSettings={(next) => setS(sanitizeUpdateSettings(next))}
+                  onNotice={message}
+                />
+              )}
+              {shownModal === "backup" && (
+                <DataTransferModal
+                  items={items}
+                  spaces={spaces}
+                  presetTags={presetTags}
+                  onExportZip={async () => {
+                    const prepared = await runSerialized(() =>
+                      prepareBackupZip(),
+                    );
+                    await shareBackupZip(prepared.filename, prepared.bytes);
+                    return {
+                      itemCount: prepared.itemCount,
+                      assetCount: prepared.assetCount,
+                    };
+                  }}
+                  onSaveZipToFolder={async () => {
+                    const prepared = await runSerialized(() =>
+                      prepareBackupZip(),
+                    );
+                    return saveBackupZipToDirectory(
+                      prepared.filename,
+                      prepared.bytes,
+                    );
+                  }}
+                  onImportBackup={async (backup, mode) => {
+                    const res = await runSerialized(() =>
+                      applyBackupImport(backup, mode),
+                    );
+                    setItems(res.items);
+                    setSpaces(res.spaces);
+                    setPresetTags(res.presetTags);
+                    setRoom("全部");
+                    setTag("全部");
+                    setQuery("");
+                    select("");
+                    return res.stats;
+                  }}
                   onNotice={message}
                 />
               )}

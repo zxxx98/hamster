@@ -591,6 +591,254 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
       return { items, presetTags };
     },
 
+    async importBackupData(
+      backup: {
+        items: Item[];
+        spaces: SpaceRecord[];
+        presetTags: PresetTagRecord[];
+      },
+      mode: "merge" | "replace",
+      now = Date.now(),
+    ): Promise<{
+      items: Item[];
+      spaces: SpaceRecord[];
+      presetTags: PresetTagRecord[];
+      stats: {
+        addedItems: number;
+        updatedItems: number;
+        keptItems: number;
+        removedItems: number;
+      };
+    }> {
+      const db = await getDb();
+      let addedItems = 0;
+      let updatedItems = 0;
+      let keptItems = 0;
+      let removedItems = 0;
+
+      await db.withTransactionAsync(async (tx) => {
+        const [allItems, allSpaces, allTags] = await Promise.all([
+          fetchAllItems(tx),
+          fetchAllSpaces(tx),
+          fetchAllPresetTags(tx),
+        ]);
+
+        const liveItemMap = new Map(
+          allItems.filter((i) => !i.deleted).map((i) => [i.id, i]),
+        );
+        const allItemMap = new Map(allItems.map((i) => [i.id, i]));
+
+        if (mode === "merge") {
+          for (const b of backup.items) {
+            const liveCur = liveItemMap.get(b.id);
+            const anyCur = allItemMap.get(b.id);
+            if (!liveCur) {
+              const written: Item = {
+                ...b,
+                deleted: false,
+                serverSeq: anyCur?.serverSeq ?? 0,
+                dirty: true,
+              };
+              await writeItemRow(tx, written, true);
+              liveItemMap.set(b.id, written);
+              allItemMap.set(b.id, written);
+              addedItems++;
+            } else if (b.updated > liveCur.updated) {
+              const written: Item = {
+                ...b,
+                deleted: false,
+                serverSeq: liveCur.serverSeq ?? 0,
+                dirty: true,
+              };
+              await writeItemRow(tx, written, true);
+              liveItemMap.set(b.id, written);
+              allItemMap.set(b.id, written);
+              updatedItems++;
+            }
+          }
+          keptItems = liveItemMap.size - addedItems - updatedItems;
+          removedItems = 0;
+        } else {
+          const backupIdSet = new Set(backup.items.map((i) => i.id));
+          for (const cur of liveItemMap.values()) {
+            if (!backupIdSet.has(cur.id)) {
+              await writeItemRow(
+                tx,
+                { ...cur, deleted: true, updated: now, dirty: true },
+                true,
+              );
+              removedItems++;
+            }
+          }
+          for (const b of backup.items) {
+            const liveCur = liveItemMap.get(b.id);
+            const anyCur = allItemMap.get(b.id);
+            await writeItemRow(
+              tx,
+              {
+                ...b,
+                deleted: false,
+                serverSeq: anyCur?.serverSeq ?? 0,
+                dirty: true,
+              },
+              true,
+            );
+            if (liveCur) {
+              updatedItems++;
+            } else {
+              addedItems++;
+            }
+          }
+          keptItems = 0;
+        }
+
+        const existingSpaces = new Map(allSpaces.map((s) => [s.name, s]));
+        if (mode === "merge") {
+          const liveSpaces = allSpaces.filter((s) => !s.deleted);
+          let nextOrder = liveSpaces.length;
+          for (const bs of backup.spaces) {
+            const prev = existingSpaces.get(bs.name);
+            if (prev && !prev.deleted) {
+              const mergedPlaces = normalizePlaces([
+                ...prev.places,
+                ...bs.places,
+              ]);
+              if (!samePlaces(prev.places, mergedPlaces)) {
+                const updatedSpace: SpaceRecord = {
+                  ...prev,
+                  places: mergedPlaces,
+                  deleted: false,
+                  updated: now,
+                };
+                await writeSpaceRow(tx, updatedSpace, true);
+                existingSpaces.set(bs.name, { ...updatedSpace, dirty: true });
+              }
+            } else {
+              const newSpace: SpaceRecord = {
+                name: bs.name,
+                places: normalizePlaces(bs.places),
+                sortOrder: nextOrder++,
+                deleted: false,
+                updated: now,
+                serverSeq: prev?.serverSeq ?? 0,
+              };
+              await writeSpaceRow(tx, newSpace, true);
+              existingSpaces.set(bs.name, { ...newSpace, dirty: true });
+            }
+          }
+        } else {
+          let effectiveSpaces: { name: string; places: string[] }[];
+          if (backup.spaces.length > 0) {
+            effectiveSpaces = backup.spaces.map((s) => ({
+              name: s.name,
+              places: normalizePlaces(s.places),
+            }));
+          } else {
+            const derivedRooms = [
+              ...new Set(backup.items.map((i) => i.room.trim()).filter(Boolean)),
+            ];
+            if (derivedRooms.length > 0) {
+              effectiveSpaces = derivedRooms.map((name) => ({
+                name,
+                places: [],
+              }));
+            } else {
+              effectiveSpaces = Object.entries(defaultSpacePlaces).map(
+                ([name, places]) => ({ name, places }),
+              );
+            }
+          }
+
+          const nextNames = new Set(effectiveSpaces.map((s) => s.name));
+          for (const prev of existingSpaces.values()) {
+            if (!prev.deleted && !nextNames.has(prev.name)) {
+              await writeSpaceRow(
+                tx,
+                { ...prev, deleted: true, updated: now },
+                true,
+              );
+            }
+          }
+          for (let i = 0; i < effectiveSpaces.length; i++) {
+            const s = effectiveSpaces[i];
+            const prev = existingSpaces.get(s.name);
+            await writeSpaceRow(
+              tx,
+              {
+                name: s.name,
+                places: s.places,
+                sortOrder: i,
+                deleted: false,
+                updated: now,
+                serverSeq: prev?.serverSeq ?? 0,
+              },
+              true,
+            );
+          }
+        }
+
+        const existingTags = new Map(allTags.map((t) => [t.name, t]));
+        if (mode === "merge") {
+          const liveTags = allTags.filter((t) => !t.deleted);
+          const seenLower = new Set(liveTags.map((t) => t.name.toLowerCase()));
+          let nextOrder = liveTags.length;
+          for (const bt of backup.presetTags) {
+            const key = bt.name.toLowerCase();
+            if (seenLower.has(key)) continue;
+            seenLower.add(key);
+            const prev = existingTags.get(bt.name);
+            const newTag: PresetTagRecord = {
+              name: bt.name,
+              sortOrder: nextOrder++,
+              deleted: false,
+              updated: now,
+              serverSeq: prev?.serverSeq ?? 0,
+            };
+            await writePresetTagRow(tx, newTag, true);
+            existingTags.set(bt.name, { ...newTag, dirty: true });
+          }
+        } else {
+          const nextTagNames = new Set(backup.presetTags.map((t) => t.name));
+          for (const prev of existingTags.values()) {
+            if (!prev.deleted && !nextTagNames.has(prev.name)) {
+              await writePresetTagRow(
+                tx,
+                { ...prev, deleted: true, updated: now },
+                true,
+              );
+            }
+          }
+          for (let i = 0; i < backup.presetTags.length; i++) {
+            const t = backup.presetTags[i];
+            const prev = existingTags.get(t.name);
+            await writePresetTagRow(
+              tx,
+              {
+                name: t.name,
+                sortOrder: i,
+                deleted: false,
+                updated: now,
+                serverSeq: prev?.serverSeq ?? 0,
+              },
+              true,
+            );
+          }
+        }
+      });
+
+      const [items, spaces, presetTags] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllSpaces(db),
+        fetchAllPresetTags(db),
+      ]);
+      return {
+        items,
+        spaces,
+        presetTags,
+        stats: { addedItems, updatedItems, keptItems, removedItems },
+      };
+    },
+
     async upsertAsset(asset: AssetRecord): Promise<void> {
       const db = await getDb();
       await db.runAsync(
@@ -686,6 +934,7 @@ export const loadAllData = defaultRepo.loadAllData;
 export const upsertItem = defaultRepo.upsertItem;
 export const saveSpacesWithRenames = defaultRepo.saveSpacesWithRenames;
 export const savePresetTagsWithOps = defaultRepo.savePresetTagsWithOps;
+export const importBackupData = defaultRepo.importBackupData;
 export const upsertAsset = defaultRepo.upsertAsset;
 export const markAssetUploaded = defaultRepo.markAssetUploaded;
 export const getAsset = defaultRepo.getAsset;
