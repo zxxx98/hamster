@@ -31,6 +31,13 @@ export function assetLocalUri(assetId: string): string {
   return base ? `${base}wubu-images/${assetId}.jpg` : "";
 }
 
+export function itemImageUri({ imageAssetId, imageUrl }: {
+  imageAssetId?: string;
+  imageUrl?: string;
+}): string {
+  return imageAssetId ? assetLocalUri(imageAssetId) : imageUrl || "";
+}
+
 export async function ensureAssetsDir(): Promise<string> {
   const base = FileSystem.documentDirectory;
   if (!base) throw Error("设备存储目录不可用");

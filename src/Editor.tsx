@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  Image,
+  Keyboard,
+  Modal,
   TextInput,
   View,
 } from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import {
   Minus,
   Plus,
@@ -16,6 +20,7 @@ import {
   ChevronDown,
   ChevronUp,
   ImagePlus,
+  Maximize2,
   Search,
   Sparkles,
   Tag,
@@ -61,6 +66,8 @@ import {
 } from "./icons";
 import { pickItemImage } from "./device";
 import { useKeyboardInputFocus } from "./KeyboardAvoid";
+import DatePicker from "./DatePicker";
+import { itemImageUri } from "./assets";
 
 const fieldErrors = {
   name: "请填写物品名称",
@@ -69,6 +76,77 @@ const fieldErrors = {
   minimum: "补货线应为 0 至 9999999 的整数",
   expiry: "请输入有效日期，例如 2027-06-30",
 };
+
+function ItemPhotoThumbnail({
+  item,
+  size,
+  radius,
+}: {
+  item: Item;
+  size: number;
+  radius: number;
+}) {
+  const [preview, setPreview] = useState<"open" | "error" | null>(null);
+  const visual = <ItemVisual item={item} size={size} radius={radius} />;
+  const imageUri = itemImageUri(item);
+  if (!imageUri) return <View style={{ flexShrink: 0 }}>{visual}</View>;
+
+  const close = () => setPreview(null);
+  return (
+    <>
+      <Btn
+        label="全屏查看物品照片"
+        onPress={() => {
+          Keyboard.dismiss();
+          setPreview("open");
+        }}
+        style={{ flexShrink: 0 }}
+      >
+        {visual}
+        <View style={{
+          position: "absolute",
+          bottom: 3,
+          right: 3,
+          borderRadius: 6,
+          backgroundColor: C.ink,
+          padding: 4,
+        }}>
+          <Maximize2 size={12} color={C.white} />
+        </View>
+      </Btn>
+      {preview && (
+        <Modal
+          animationType="fade"
+          onRequestClose={close}
+          accessibilityLabel="物品照片"
+        >
+          <SafeAreaProvider style={{ flex: 1, backgroundColor: C.ink }}>
+            <SafeAreaView style={{ flex: 1 }}>
+              <View style={{ alignItems: "flex-end", paddingHorizontal: 12, paddingVertical: 8 }}>
+                <Circle label="关闭照片预览" size={44} onPress={close}>
+                  <X size={20} color={C.ink} />
+                </Circle>
+              </View>
+              {preview === "error" ? (
+                <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+                  <T color={C.white}>无法加载照片，关闭后可重新打开</T>
+                </View>
+              ) : (
+                <Image
+                  accessibilityLabel={item.name ? `${item.name}的照片` : "物品照片"}
+                  source={{ uri: imageUri }}
+                  resizeMode="contain"
+                  onError={() => setPreview("error")}
+                  style={{ flex: 1, width: "100%" }}
+                />
+              )}
+            </SafeAreaView>
+          </SafeAreaProvider>
+        </Modal>
+      )}
+    </>
+  );
+}
 
 function EditorDisclosure({
   title,
@@ -180,9 +258,7 @@ function ItemAppearance({
       style={{ borderTopWidth: 1, borderTopColor: C.gray, paddingTop: 12, gap: 12 }}
     >
       <View style={[row, { gap: 12, alignItems: "center" }]}>
-        <View style={{ flexShrink: 0 }}>
-          <ItemVisual item={item} size={60} radius={13} />
-        </View>
+        <ItemPhotoThumbnail item={item} size={60} radius={13} />
         <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
           <View style={{ gap: 2 }}>
             <T size={13} w="700">
@@ -481,7 +557,8 @@ export function Editor({
     [showNote, setShowNote] = useState(false),
     [suggesting, setSuggesting] = useState(false),
     [noteErr, setNoteErr] = useState(""),
-    [showMore, setShowMore] = useState(false);
+    [showMore, setShowMore] = useState(false),
+    [showDatePicker, setShowDatePicker] = useState(false);
   const noteInputRef = useRef<TextInput>(null);
   const onNoteFocus = useKeyboardInputFocus(noteInputRef);
   const suggestAbortRef = useRef<AbortController | null>(null);
@@ -868,7 +945,7 @@ export function Editor({
         expanded={showMore}
         onToggle={() => setShowMore((open) => !open)}
       >
-        <View style={[row, { gap: 10, alignItems: "flex-start" }]}>
+        <View style={[row, { gap: 8, alignItems: "flex-end" }]}>
           <Field
             flex
             label="到期日（选填）"
@@ -876,17 +953,31 @@ export function Editor({
             value={v.expiry}
             onChange={(s) => change("expiry", s)}
           />
-          <Field
-            flex
-            label="补货线"
-            numeric
-            value={minimum}
-            onChange={setMinimum}
-          />
+          <Circle
+            label="打开日期选择"
+            size={44}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowDatePicker(true);
+            }}
+          >
+            <CalendarDays size={19} color={C.ink} />
+          </Circle>
         </View>
-        {(error === "expiry" || error === "minimum") && (
-          <T color={C.red}>{fieldErrors[error]}</T>
+        {error === "expiry" && <T color={C.red}>{fieldErrors.expiry}</T>}
+        {showDatePicker && (
+          <DatePicker
+            value={v.expiry}
+            onClose={() => setShowDatePicker(false)}
+            onSelect={(date) => {
+              change("expiry", date);
+              if (error === "expiry") setError(null);
+              setShowDatePicker(false);
+            }}
+          />
         )}
+        <Field label="补货线" numeric value={minimum} onChange={setMinimum} />
+        {error === "minimum" && <T color={C.red}>{fieldErrors.minimum}</T>}
         <Field
           label="商品条码（选填）"
           value={v.barcode}
@@ -925,9 +1016,7 @@ export function Detail({
   return (
     <View style={{ gap: 17 }}>
       <View style={[row, { gap: 16 }]}>
-        <View style={{ flexShrink: 0 }}>
-          <ItemVisual item={item} size={80} radius={15} />
-        </View>
+        <ItemPhotoThumbnail item={item} size={80} radius={15} />
         <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
           <T size={22} w="800">
             {item.name}

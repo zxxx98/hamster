@@ -102,6 +102,36 @@ type GitHubReleaseResponse = {
   assets?: unknown;
 };
 
+const compareLine = new RegExp(
+  `^ *(?:\\*\\*)?Full Changelog(?:\\*\\*)?: *(https://github\\.com/${GITHUB_REPO}/compare/([a-z0-9._-]+\\.\\.\\.[a-z0-9._-]+)) *\\r?$`,
+  "im",
+);
+
+export function parseReleaseNotes(notes: string) {
+  const match = compareLine.exec(notes);
+  return {
+    summary: notes.replace(compareLine, "").trim(),
+    comparisonUrl: match?.[1] || "",
+    comparison: match?.[2] || "",
+  };
+}
+
+export async function fetchReleaseChanges(comparison: string, signal: AbortSignal) {
+  const res = await fetch(
+    `https://api.github.com/repos/${GITHUB_REPO}/compare/${encodeURIComponent(comparison)}?per_page=30`,
+    { headers: { Accept: "application/vnd.github+json" }, signal },
+  );
+  if (!res.ok) throw new Error(`读取更新日志失败（HTTP ${res.status}）`);
+
+  const data = (await res.json()) as { commits?: { commit?: { message?: unknown } }[] };
+  if (!Array.isArray(data.commits)) return [];
+  return data.commits.flatMap((entry) => {
+    const message = entry?.commit?.message;
+    const subject = typeof message === "string" ? message.trim().split("\n")[0].trim() : "";
+    return subject ? [subject] : [];
+  });
+}
+
 /**
  * Fetch the latest GitHub Release metadata and inspect whether an Android APK update exists.
  */

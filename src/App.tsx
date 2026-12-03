@@ -606,12 +606,13 @@ export default function App({
     [scanError, scanErr] = useState(""),
     [scanBusy, setScanBusy] = useState(false),
     [photo, setPhoto] = useState<{ base64: string; mime: string } | null>(null),
-    [working, busy] = useState(false),
+    [recognizing, setRecognizing] = useState(false),
     [aiErr, aiError] = useState(""),
     [returnAI, backAI] = useState(false),
     [returnScan, backScan] = useState(false),
     [returnServices, backServices] = useState(false),
     [availableUpdate, setAvailableUpdate] = useState<ReleaseInfo | null>(null),
+    [startupUpdate, setStartupUpdate] = useState(false),
     [shownModal, setShownModal] = useState<Modal>(null),
     [modalKbInset, setModalKbInset] = useState(0),
     [shownNotice, setShownNotice] = useState("");
@@ -628,6 +629,7 @@ export default function App({
     writes = useRef(Promise.resolve()),
     notifs = useRef(Promise.resolve()),
     aiSession = useRef(0),
+    recognizingRef = useRef(false),
     scanSession = useRef(0),
     scanBusyRef = useRef(false),
     closeRef = useRef<() => void>(() => {}),
@@ -749,6 +751,7 @@ export default function App({
             !modalRef.current &&
             !purchaseStepRef.current
           ) {
+            setStartupUpdate(true);
             setModal("update");
           }
         })
@@ -854,6 +857,7 @@ export default function App({
     }
   }, [tab]);
   const close = useCallback(() => {
+    if (recognizingRef.current) return;
     aiSession.current++;
     scanSession.current++;
     scanBusyRef.current = false;
@@ -865,7 +869,6 @@ export default function App({
     backServices(false);
     setModalKbInset(0);
     setModal(null);
-    busy(false);
     aiError("");
   }, []);
   const scrollTop = useCallback((t: MainTab, animated = false) => {
@@ -879,6 +882,7 @@ export default function App({
   }, []);
   const go = useCallback(
     (t: Tab, opts?: { keepFilter?: boolean; focusSearch?: boolean }) => {
+      if (recognizingRef.current) return;
       close();
       setPurchaseStep(null);
       if (searchFocusTimerRef.current) {
@@ -1018,6 +1022,7 @@ export default function App({
     PanResponder.create({
       onMoveShouldSetPanResponder: (_e, g) =>
         Boolean(modalRef.current) &&
+        !recognizingRef.current &&
         g.dy > 6 &&
         Math.abs(g.dy) > Math.abs(g.dx) * 1.2,
       onPanResponderTerminationRequest: () => false,
@@ -1025,7 +1030,10 @@ export default function App({
         sheetDragY.setValue(Math.max(0, g.dy));
       },
       onPanResponderRelease: (_e, g) => {
-        if (g.dy > 68 || (g.dy > 28 && g.vy > 0.4)) {
+        if (
+          !recognizingRef.current &&
+          (g.dy > 68 || (g.dy > 28 && g.vy > 0.4))
+        ) {
           closeRef.current();
         } else {
           resetSheet();
@@ -1043,6 +1051,7 @@ export default function App({
   useEffect(() => {
     const back = () => {
       if (modal) {
+        if (recognizingRef.current) return true;
         if (modalBackRef.current) modalBackRef.current();
         else close();
         return true;
@@ -1150,10 +1159,12 @@ export default function App({
       .catch(() => message("本机保存失败，请检查设备存储空间"));
   }
   const detail = useCallback((item: Item) => {
+    if (recognizingRef.current) return;
     select(item.id);
     setModal("detail");
   }, []);
   function action(type: Action) {
+    if (recognizingRef.current) return;
     if (type === "edit") {
       setDraft(newItem(defaultRoom));
       setModal("edit");
@@ -1278,46 +1289,51 @@ export default function App({
     }
   }, [message]);
   async function choosePhoto(camera: boolean) {
+    if (recognizingRef.current) return;
     const token = aiSession.current;
     try {
       aiError("");
       const p = await pickPhoto(camera);
-      if (p && token === aiSession.current) setPhoto(p);
+      if (p && token === aiSession.current && !recognizingRef.current) {
+        setPhoto(p);
+      }
     } catch (e) {
-      aiError(e instanceof Error ? e.message : "读取图片失败");
+      if (token === aiSession.current && !recognizingRef.current) {
+        aiError(e instanceof Error ? e.message : "读取图片失败");
+      }
     }
   }
   async function recognize() {
-    if (!photo) return;
-    const token = aiSession.current;
-    busy(true);
+    if (!photo || recognizingRef.current || modalRef.current !== "ai") return;
+    recognizingRef.current = true;
+    setRecognizing(true);
     aiError("");
     try {
       const o = await identify(photo, s, allTags);
-      if (token === aiSession.current) {
-        setDraft({
-          ...newItem(defaultRoom),
-          name: o.name,
-          unit: o.unit,
-          expiry: validDate(o.expiry) ? o.expiry : "",
-          tags: o.tags,
-          note: o.note,
-        });
-        setModal("edit");
-        message("识别完成，请核对后保存");
-      }
+      setDraft({
+        ...newItem(defaultRoom),
+        name: o.name,
+        unit: o.unit,
+        expiry: validDate(o.expiry) ? o.expiry : "",
+        tags: o.tags,
+        note: o.note,
+      });
+      setModal("edit");
+      message("识别完成，请核对后保存");
     } catch (e) {
-      if (token === aiSession.current)
-        aiError(e instanceof Error ? e.message : "识别失败，请检查服务连接");
+      aiError(e instanceof Error ? e.message : "识别失败，请检查服务连接");
     } finally {
-      if (token === aiSession.current) busy(false);
+      recognizingRef.current = false;
+      setRecognizing(false);
     }
   }
   const openConfig = useCallback(
     (m: "days" | "spaces" | "tags" | "services" | "backup" | "update") => {
+      if (recognizingRef.current) return;
       backAI(false);
       backScan(false);
       backServices(false);
+      if (m === "update") setStartupUpdate(false);
       setModal(m);
     },
     [],
@@ -1615,7 +1631,9 @@ export default function App({
           return n.id === "add" ? (
             <Btn
               key={n.id}
-              onPress={() => setModal("add")}
+              onPress={() => {
+                if (!recognizingRef.current) setModal("add");
+              }}
               label="添加物品"
               style={{
                 ...box,
@@ -1740,6 +1758,7 @@ export default function App({
             >
               <Pressable
                 accessibilityLabel="关闭弹层"
+                disabled={recognizing}
                 onPress={close}
                 style={{ flex: 1 }}
               />
@@ -1797,7 +1816,12 @@ export default function App({
                     {labels[shownModal]}
                   </T>
                 </View>
-                <Circle label="关闭" size={31} onPress={close}>
+                <Circle
+                  label="关闭"
+                  size={31}
+                  onPress={close}
+                  disabled={recognizing}
+                >
                   <X size={16} />
                 </Circle>
               </View>
@@ -1880,6 +1904,7 @@ export default function App({
                       return (
                         <Btn
                           key={String(l)}
+                          disabled={recognizing}
                           onPress={() => choosePhoto(Boolean(c))}
                           style={{
                             ...box,
@@ -1899,8 +1924,9 @@ export default function App({
                   {!!aiErr && <T color={C.red}>{aiErr}</T>}
                   {aiConfigured ? (
                     <Primary
-                      label={working ? "正在识别…" : "发送照片并识别"}
-                      disabled={!photo || working}
+                      label={recognizing ? "正在识别…" : "发送照片并识别"}
+                      disabled={!photo}
+                      loading={recognizing}
                       onPress={recognize}
                     />
                   ) : (
@@ -2043,7 +2069,7 @@ export default function App({
               {shownModal === "update" && (
                 <UpdateModal
                   s={s}
-                  initialInfo={availableUpdate}
+                  initialInfo={startupUpdate ? availableUpdate : null}
                   onChecked={setAvailableUpdate}
                   onUpdateSettings={(next) => setS(sanitizeUpdateSettings(next))}
                   onNotice={message}

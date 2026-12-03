@@ -39,7 +39,7 @@ export type AssetDownloadUrlsResponse = {
   urls: Record<string, string>;
 };
 
-async function timedFetch(
+async function timedJsonFetch(
   url: string,
   options: RequestInit,
   timeout: number,
@@ -56,7 +56,11 @@ async function timedFetch(
   }
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    if (!response.ok) {
+      throw Error("识别服务返回 HTTP " + response.status + "，请检查模型与密钥");
+    }
+    return await response.json();
   } catch (e) {
     if (externalSignal?.aborted) throw e;
     if (controller.signal.aborted) throw Error("请求超时，请检查网络后重试");
@@ -84,7 +88,7 @@ export async function identify(
   const tagPrompt = tagHints.length
     ? `tags为1到3个简短中文分类标签数组（优先从已有标签中选择：${tagHints.join("、")}，若无合适再补充简短新标签）。`
     : "tags为1到3个简短中文分类标签数组（如 食品、日用、清洁、药品、个护、常备）。";
-  const res = await timedFetch(
+  const data = await timedJsonFetch(
     s.aiUrl.replace(/\/$/, "") + "/chat/completions",
     {
       method: "POST",
@@ -116,9 +120,6 @@ export async function identify(
     },
     45000,
   );
-  if (!res.ok)
-    throw Error("识别服务返回 HTTP " + res.status + "，请检查模型与密钥");
-  const data = await res.json();
   const raw = String(data.choices?.[0]?.message?.content || "").match(
     /\{[\s\S]*\}/,
   )?.[0];
@@ -155,7 +156,7 @@ export async function suggestItemNote(
   const medHint = opts?.isMedicine
     ? "该物品已标记为药品或医疗用品，请提炼其常见适应症（兼顾口语症状和规范名称）及简短常规用法或关键注意事项（80字以内，不做个体化诊断）。"
     : "判断该物品是否为药品或医疗器械；若是药品，提炼常见适应症（兼顾口语症状和规范名称）及简短常规用法或注意事项（80字以内）；若是普通日用品或食品，写一句简短的居家用途或保存提示（50字以内）。";
-  const res = await timedFetch(
+  const data = await timedJsonFetch(
     s.aiUrl.replace(/\/$/, "") + "/chat/completions",
     {
       method: "POST",
@@ -177,9 +178,6 @@ export async function suggestItemNote(
     30000,
     opts?.signal,
   );
-  if (!res.ok)
-    throw Error("识别服务返回 HTTP " + res.status + "，请检查模型与密钥");
-  const data = await res.json();
   const raw = String(data.choices?.[0]?.message?.content || "").match(
     /\{[\s\S]*\}/,
   )?.[0];

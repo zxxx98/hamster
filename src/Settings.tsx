@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Linking,
   Platform,
   Pressable,
   Switch,
@@ -25,6 +26,7 @@ import {
   FolderDown,
   FolderUp,
   AlertTriangle,
+  ExternalLink,
 } from "lucide-react-native";
 import {
   C,
@@ -73,6 +75,7 @@ import {
   formatBytes,
   reinstallDownloadedApk,
 } from "./updater";
+import { fetchReleaseChanges, parseReleaseNotes } from "./updaterCore";
 type Props = {
   s: Settings;
   spacePlaces: Record<string, string[]>;
@@ -1113,6 +1116,57 @@ export function BarcodeConfig({
   );
 }
 
+function ReleaseNotes({ info, onNotice }: { info: ReleaseInfo; onNotice: (msg: string) => void }) {
+  const { summary, comparison, comparisonUrl } = parseReleaseNotes(info.notes);
+  const [changes, setChanges] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    if (summary || !comparison) return;
+    const controller = new AbortController();
+    let alive = true;
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    setChanges(null);
+    void fetchReleaseChanges(comparison, controller.signal)
+      .then((subjects) => { if (alive) setChanges(subjects); })
+      .catch(() => { if (alive) setChanges([]); })
+      .finally(() => clearTimeout(timeout));
+    return () => {
+      alive = false;
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [info, comparison, summary]);
+
+  return (
+    <View style={{ ...box, borderColor: "#dedbc9", backgroundColor: C.paper, padding: 13, gap: 6 }}>
+      <T size={12} color={C.muted} w="700">v{info.latestVersion} 更新日志</T>
+      {summary ? (
+        <T size={13} style={{ lineHeight: 20 }}>{summary}</T>
+      ) : comparison ? (
+        changes === null ? (
+          <View style={[row, { gap: 8 }]}>
+            <ActivityIndicator size="small" color={C.muted} />
+            <T size={13} color={C.muted}>正在读取更新日志…</T>
+          </View>
+        ) : changes.map((subject, index) => (
+          <T key={index} size={13} style={{ lineHeight: 20 }}>• {subject}</T>
+        ))
+      ) : (
+        <T size={13} color={C.muted}>此版本暂无发布说明</T>
+      )}
+      {!!comparisonUrl && (
+        <Btn
+          onPress={() => void Linking.openURL(comparisonUrl).catch(() => onNotice("无法打开完整更新日志"))}
+          style={[row, { gap: 6, alignSelf: "flex-start", paddingVertical: 6 }]}
+        >
+          <T size={13} w="700">查看完整更新日志</T>
+          <ExternalLink size={13} color={C.ink} />
+        </Btn>
+      )}
+    </View>
+  );
+}
+
 type UpdateModalProps = {
   s: Settings;
   initialInfo: ReleaseInfo | null;
@@ -1295,24 +1349,7 @@ export function UpdateModal({
         )}
       </View>
 
-      {info?.hasUpdate && (
-        <View
-          style={{
-            ...box,
-            borderColor: "#dedbc9",
-            backgroundColor: C.paper,
-            padding: 13,
-            gap: 6,
-          }}
-        >
-          <T size={12} color={C.muted} w="700">
-            更新内容
-          </T>
-          <T size={13} color={C.ink} style={{ lineHeight: 20 }}>
-            {info.notes || "包含功能优化与稳定性提升"}
-          </T>
-        </View>
-      )}
+      {info && <ReleaseNotes key={info.tagName} info={info} onNotice={onNotice} />}
 
       {downloading && (
         <View

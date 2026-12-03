@@ -1,5 +1,6 @@
 import React, { useRef } from "react";
 import {
+  ActivityIndicator,
   Text,
   View,
   Pressable,
@@ -73,6 +74,7 @@ export function Btn({
   style,
   label,
   disabled = false,
+  busy = false,
   expanded,
 }: {
   children: React.ReactNode;
@@ -80,19 +82,21 @@ export function Btn({
   style?: ViewStyle | ViewStyle[];
   label?: string;
   disabled?: boolean;
+  busy?: boolean;
   expanded?: boolean;
 }) {
   return (
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
+      aria-busy={busy || undefined}
       aria-expanded={expanded}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         style,
         pressed && { opacity: 0.85, transform: [{ scale: 0.975 }] },
-        disabled && { opacity: 0.48 },
+        disabled && !busy && { opacity: 0.48 },
       ]}
     >
       {children}
@@ -104,16 +108,19 @@ export function Circle({
   onPress,
   label,
   size = 36,
+  disabled = false,
 }: {
   children: React.ReactNode;
   onPress: () => void;
   label: string;
   size?: number;
+  disabled?: boolean;
 }) {
   return (
     <Btn
       onPress={onPress}
       label={label}
+      disabled={disabled}
       style={{
         width: size,
         height: size,
@@ -158,22 +165,28 @@ export function Primary({
   label,
   onPress,
   disabled = false,
+  loading = false,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
+  loading?: boolean;
 }) {
   return (
     <Btn
-      disabled={disabled}
+      disabled={disabled || loading}
+      busy={loading}
       onPress={onPress}
       style={{
         ...box,
+        ...row,
         backgroundColor: C.yellow,
-        alignItems: "center",
+        justifyContent: "center",
+        gap: 8,
         padding: 13,
       }}
     >
+      {loading && <ActivityIndicator size="small" color={C.ink} />}
       <T w="800" size={15}>
         {label}
       </T>

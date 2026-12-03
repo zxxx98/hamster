@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import { Image, View } from "react-native";
 import { SvgUri, SvgXml } from "react-native-svg";
-import { assetLocalUri, subscribeAssetReady } from "./assets";
+import { itemImageUri, subscribeAssetReady } from "./assets";
 import { DayPeriod } from "./model";
 import { iconUrl, isValidIconId } from "./icons";
 
@@ -396,9 +396,7 @@ export const ItemVisual = memo(
     const [iconErr, setIconErr] = useState(false);
     const [assetTick, setAssetTick] = useState(0);
 
-    const imageUri = item.imageAssetId
-      ? assetLocalUri(item.imageAssetId)
-      : item.imageUrl || "";
+    const imageUri = itemImageUri(item);
 
     useEffect(() => {
       setImgErr(false);
