@@ -9,7 +9,7 @@ import {
   TextStyle,
   ViewStyle,
 } from "react-native";
-import { ChevronRight } from "lucide-react-native";
+import { ChevronRight, X } from "lucide-react-native";
 import { useKeyboardInputFocus } from "./KeyboardAvoid";
 export const C = {
   ink: "#292d28",
@@ -23,6 +23,9 @@ export const C = {
   red: "#b24d3f",
   gray: "#e5e5da",
   white: "#fffefa",
+  tagBg: "#f2f1e8",
+  tagBorder: "#d4d6ca",
+  tagText: "#5a5e54",
 };
 export const row: ViewStyle = { flexDirection: "row", alignItems: "center" };
 export const between: ViewStyle = { ...row, justifyContent: "space-between" };
@@ -189,6 +192,7 @@ export function Field({
   password = false,
   numeric = false,
   flex = false,
+  onSubmit,
 }: {
   label: string;
   value: string;
@@ -197,6 +201,7 @@ export function Field({
   password?: boolean;
   numeric?: boolean;
   flex?: boolean;
+  onSubmit?: () => void;
 }) {
   const inputRef = useRef<TextInput>(null);
   const onFocus = useKeyboardInputFocus(inputRef);
@@ -214,6 +219,8 @@ export function Field({
         secureTextEntry={password}
         keyboardType={numeric ? "number-pad" : "default"}
         autoCapitalize="none"
+        returnKeyType={onSubmit ? "done" : undefined}
+        onSubmitEditing={onSubmit}
         value={value}
         onChangeText={onChange}
         style={{
@@ -259,6 +266,65 @@ export function Chip({
       </T>
     </Btn>
   );
+}
+export function TagPill({
+  title,
+  active = false,
+  prefix,
+  onPress,
+  onRemove,
+  label,
+}: {
+  title: string;
+  active?: boolean;
+  prefix?: string;
+  onPress?: () => void;
+  onRemove?: () => void;
+  label?: string;
+}) {
+  const pillStyle: ViewStyle = {
+    borderRadius: 14,
+    borderWidth: 1.2,
+    borderColor: active ? C.ink : C.tagBorder,
+    backgroundColor: active ? C.ink : C.tagBg,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    ...row,
+    gap: 5,
+  };
+  const textEl = (
+    <T size={12} w="600" color={active ? "#fff" : C.tagText}>
+      {prefix ? prefix + title : title}
+    </T>
+  );
+  if (onRemove) {
+    return (
+      <View style={pillStyle}>
+        {onPress ? (
+          <Btn label={label || title} onPress={onPress}>
+            {textEl}
+          </Btn>
+        ) : (
+          textEl
+        )}
+        <Btn
+          label={"移除标签 " + title}
+          onPress={onRemove}
+          style={{ padding: 1 }}
+        >
+          <X size={12} color={active ? "#fff" : C.muted} />
+        </Btn>
+      </View>
+    );
+  }
+  if (onPress) {
+    return (
+      <Btn label={label || title} onPress={onPress} style={pillStyle}>
+        {textEl}
+      </Btn>
+    );
+  }
+  return <View style={pillStyle}>{textEl}</View>;
 }
 export function Empty({ children }: { children: string }) {
   return (

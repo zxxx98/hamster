@@ -20,6 +20,7 @@ import {
   ImagePlus,
   Search,
   Sparkles,
+  Tag,
   X,
 } from "lucide-react-native";
 import {
@@ -27,6 +28,7 @@ import {
   Field,
   Primary,
   Chip,
+  TagPill,
   C,
   row,
   box,
@@ -37,6 +39,10 @@ import {
 } from "./ui";
 import {
   Item,
+  MAX_ITEM_TAGS,
+  getItemTags,
+  normalizeTag,
+  normalizeTags,
   validDate,
   daysLeft,
   expText,
@@ -438,22 +444,77 @@ export function Editor({
   item,
   availableRooms,
   spacePlaces,
+  availableTags,
   onSave,
 }: {
   item: Item;
   availableRooms: string[];
   spacePlaces: Record<string, string[]>;
+  availableTags: string[];
   onSave: (i: Item) => void;
 }) {
-  const [v, set] = useState(item),
+  const [v, set] = useState<Item>(() => ({ ...item, tags: getItemTags(item) })),
     [custom, setCustom] = useState(() => !availableRooms.includes(item.room)),
     [amount, setAmount] = useState(String(v.quantity)),
     [minimum, setMinimum] = useState(String(v.min)),
     [error, setError] = useState<keyof typeof fieldErrors | null>(null),
     [showLocation, setShowLocation] = useState(false),
+    [showTags, setShowTags] = useState(false),
+    [newTag, setNewTag] = useState(""),
+    [tagError, setTagError] = useState(""),
     [showMore, setShowMore] = useState(false);
   const change = (k: keyof Item, val: string) =>
     set((a) => ({ ...a, [k]: val }));
+
+  const currentTags = getItemTags(v);
+  const candidateTags = normalizeTags([...currentTags, ...availableTags]);
+
+  function toggleTag(tagName: string) {
+    if (currentTags.includes(tagName)) {
+      setTagError("");
+      set((prev) => ({
+        ...prev,
+        tags: getItemTags(prev).filter((t) => t !== tagName),
+      }));
+      return;
+    }
+    if (currentTags.length >= MAX_ITEM_TAGS) {
+      setTagError(`每件物品最多添加 ${MAX_ITEM_TAGS} 个标签`);
+      return;
+    }
+    setTagError("");
+    set((prev) => ({
+      ...prev,
+      tags: normalizeTags([...getItemTags(prev), tagName], MAX_ITEM_TAGS),
+    }));
+  }
+
+  function addCustomTag() {
+    const clean = normalizeTag(newTag);
+    if (!clean) {
+      setTagError("请输入标签名称");
+      return;
+    }
+    const matched = candidateTags.find(
+      (t) => t.toLowerCase() === clean.toLowerCase(),
+    );
+    const tagToAdd = matched || clean;
+    if (currentTags.includes(tagToAdd)) {
+      setNewTag("");
+      setTagError("");
+      return;
+    }
+    if (currentTags.length >= MAX_ITEM_TAGS) {
+      setTagError(`每件物品最多添加 ${MAX_ITEM_TAGS} 个标签`);
+      return;
+    }
+    set((prev) => ({
+      ...prev,
+      tags: normalizeTags([...getItemTags(prev), tagToAdd], MAX_ITEM_TAGS),
+    }));
+    setNewTag("");
+    setTagError("");
+  }
 
   function save() {
     if (!v.name.trim()) return setError("name");
@@ -479,6 +540,7 @@ export function Editor({
       unit: v.unit.trim() || "件",
       quantity: Number(amount),
       min: Number(minimum),
+      tags: getItemTags(v),
       updated: Date.now(),
     });
   }
@@ -487,6 +549,9 @@ export function Editor({
   const locationSummary = v.room.trim()
     ? [v.room.trim(), v.place.trim()].filter(Boolean).join(" / ")
     : "选择空间";
+  const tagSummary = currentTags.length
+    ? currentTags.map((t) => "#" + t).join("  ")
+    : "选填，便于跨空间筛选";
 
   return (
     <View style={{ gap: 16 }}>
@@ -572,6 +637,72 @@ export function Editor({
         </View>
       </EditorDisclosure>
       <EditorDisclosure
+        title="标签"
+        summary={tagSummary}
+        expanded={showTags}
+        onToggle={() => setShowTags((open) => !open)}
+      >
+        <View style={between}>
+          <T size={13} w="700">
+            选择标签
+          </T>
+          <T size={11} color={C.muted}>
+            {currentTags.length}/{MAX_ITEM_TAGS}
+          </T>
+        </View>
+        {candidateTags.length > 0 ? (
+          <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+            {candidateTags.map((t) => (
+              <TagPill
+                key={t}
+                title={t}
+                prefix="#"
+                active={currentTags.includes(t)}
+                onPress={() => toggleTag(t)}
+              />
+            ))}
+          </View>
+        ) : (
+          <T size={12} color={C.muted}>
+            暂无常用标签，可在下方新增
+          </T>
+        )}
+        <View style={[row, { gap: 8, alignItems: "flex-end" }]}>
+          <Field
+            flex
+            label="新增标签"
+            placeholder="例如 常备、山姆、宝宝"
+            value={newTag}
+            onChange={(s) => {
+              setNewTag(s);
+              if (tagError) setTagError("");
+            }}
+            onSubmit={addCustomTag}
+          />
+          <Btn
+            label="添加标签"
+            onPress={addCustomTag}
+            style={{
+              ...box,
+              minHeight: 44,
+              paddingHorizontal: 16,
+              backgroundColor: C.yellow,
+              justifyContent: "center",
+              alignItems: "center",
+            }}
+          >
+            <T size={14} w="800">
+              添加
+            </T>
+          </Btn>
+        </View>
+        {!!tagError && (
+          <T size={12} color={C.red}>
+            {tagError}
+          </T>
+        )}
+      </EditorDisclosure>
+      <EditorDisclosure
         title="更多选项"
         summary="到期日、补货线、条码、图片和图标"
         expanded={showMore}
@@ -617,15 +748,18 @@ export function Detail({
   onEdit,
   onSave,
   onDelete,
+  onTag,
 }: {
   item: Item;
   days: number;
   onEdit: () => void;
   onSave: (i: Item) => void;
   onDelete: () => void;
+  onTag?: (tag: string) => void;
 }) {
   const [confirm, ask] = useState(false);
   const left = daysLeft(item.expiry);
+  const tags = getItemTags(item);
   return (
     <View style={{ gap: 17 }}>
       <View style={[row, { gap: 16 }]}>
@@ -699,6 +833,51 @@ export function Detail({
             </View>
           );
         })}
+        <View style={[between, { gap: 12, alignItems: "flex-start" }]}>
+          <View
+            style={[
+              row,
+              { gap: 7, flexShrink: 0, paddingVertical: tags.length ? 4 : 0 },
+            ]}
+          >
+            <View style={{ flexShrink: 0 }}>
+              <Tag size={16} color={C.muted} />
+            </View>
+            <T color={C.muted} size={13}>
+              标签
+            </T>
+          </View>
+          {tags.length ? (
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                gap: 6,
+              }}
+            >
+              {tags.map((t) => (
+                <TagPill
+                  key={t}
+                  title={t}
+                  prefix="#"
+                  label={"筛选标签 " + t}
+                  onPress={onTag ? () => onTag(t) : undefined}
+                />
+              ))}
+            </View>
+          ) : (
+            <T
+              w="600"
+              size={13}
+              style={{ flex: 1, minWidth: 0, textAlign: "right" }}
+            >
+              未设置
+            </T>
+          )}
+        </View>
       </View>
       <View style={[between, { gap: 12 }]}>
         <T w="700" style={{ flexShrink: 0 }}>

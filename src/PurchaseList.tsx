@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, Platform, Pressable, TextInput, View, ViewStyle } from "react-native";
+import { Keyboard, Platform, Pressable, ScrollView, TextInput, View, ViewStyle } from "react-native";
 import { ArrowLeft, Check, Hourglass, Minus, Plus, ShoppingBasket, X } from "lucide-react-native";
 import { ItemVisual } from "./Art";
 import { KeyboardAwareScrollView, KeyboardLift, useKeyboardInputFocus } from "./KeyboardAvoid";
-import { daysLeft, expText, Item } from "./model";
+import { daysLeft, expText, getItemTags, Item } from "./model";
 import { PurchaseReceipt, type ReceiptRow } from "./PurchaseReceipt";
 import { preparePurchaseShare } from "./purchaseShare";
-import { between, box, Btn, C, Empty, Field, font, Primary, row, T } from "./ui";
+import { between, box, Btn, C, Empty, Field, font, Primary, row, T, TagPill } from "./ui";
 
 export type PurchaseStep = "edit" | "picker" | "preview";
 type Line = {
@@ -52,6 +52,7 @@ export function PurchaseList({
 }) {
   const [lines, setLines] = useState(() => initialLines(expiry, low));
   const [query, setQuery] = useState("");
+  const [selectedTag, setSelectedTag] = useState("全部");
   const [pick, setPick] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<{ items: ReceiptRow[]; date: Date }>();
@@ -63,11 +64,27 @@ export function PurchaseList({
   useEffect(() => setError(""), [step]);
   const alreadyAdded = new Set(lines.map(({ item }) => item.id));
   const q = query.trim().toLowerCase();
-  const available = step === "picker" ? inventory.filter((item) =>
-    !alreadyAdded.has(item.id) && [item.name, item.room, item.place, item.barcode].some(
+  const unadded = step === "picker" ? inventory.filter((item) => !alreadyAdded.has(item.id)) : [];
+  const pickerTagCounts = new Map<string, number>();
+  for (const item of unadded) {
+    for (const t of getItemTags(item)) {
+      pickerTagCounts.set(t, (pickerTagCounts.get(t) || 0) + 1);
+    }
+  }
+  const sortedPickerTags = [...pickerTagCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+    .map(([t]) => t);
+  const pickerTags = selectedTag !== "全部" && !sortedPickerTags.includes(selectedTag)
+    ? [selectedTag, ...sortedPickerTags]
+    : sortedPickerTags;
+  const available = step === "picker" ? unadded.filter((item) => {
+    const tags = getItemTags(item);
+    if (selectedTag !== "全部" && !tags.includes(selectedTag)) return false;
+    if (!q) return true;
+    return [item.name, item.room, item.place, item.barcode, ...tags].some(
       (value) => value.toLowerCase().includes(q),
-    ),
-  ) : [];
+    );
+  }) : [];
 
   const onImage = useCallback((data: string) => {
     try {
@@ -84,6 +101,7 @@ export function PurchaseList({
 
   function openPicker() {
     setQuery("");
+    setSelectedTag("全部");
     setPick(new Set());
     setError("");
     onStep("picker");
@@ -206,7 +224,37 @@ export function PurchaseList({
           )}
           {step === "picker" && (
             <>
-              <Field label="搜索物品簿" placeholder="物品名称、位置或条码" value={query} onChange={setQuery} />
+              <Field label="搜索物品簿" placeholder="物品名称、位置、标签或条码" value={query} onChange={setQuery} />
+              {pickerTags.length > 0 && (
+                <ScrollView
+                  horizontal
+                  nestedScrollEnabled
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  style={{ flexGrow: 0 }}
+                  contentContainerStyle={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 7,
+                    paddingRight: 4,
+                  }}
+                >
+                  <TagPill
+                    title="全部标签"
+                    active={selectedTag === "全部"}
+                    onPress={() => setSelectedTag("全部")}
+                  />
+                  {pickerTags.map((t) => (
+                    <TagPill
+                      key={t}
+                      title={t}
+                      prefix="#"
+                      active={selectedTag === t}
+                      onPress={() => setSelectedTag(selectedTag === t ? "全部" : t)}
+                    />
+                  ))}
+                </ScrollView>
+              )}
               {available.length ? (
                 <View style={card}>
                   {available.map((item, index) => {

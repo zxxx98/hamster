@@ -43,6 +43,7 @@ import {
   ImagePlus,
   LayoutGrid,
   Check,
+  Tag,
 } from "lucide-react-native";
 import { BrandMark } from "./Art";
 import {
@@ -52,8 +53,10 @@ import {
   H,
   Primary,
   Chip,
+  TagPill,
   Circle,
   Field,
+  Empty,
   row,
   between,
   box,
@@ -71,7 +74,13 @@ import {
   dayPeriod,
   Settings,
   defaults,
+  defaultPresetTags,
   normalizeSpacePlaces,
+  normalizeTags,
+  getItemTags,
+  sameTags,
+  applyTagOps,
+  type TagOp,
   hasSyncConfig,
   sanitizeSyncSettings,
   hasDomesticBarcodeConfig,
@@ -87,6 +96,7 @@ import {
   SettingsPage,
   ConfigForm,
   SpaceConfig,
+  TagConfig,
   BarcodeConfig,
   UpdateModal,
 } from "./Settings";
@@ -120,6 +130,7 @@ type Modal =
   | "configAI"
   | "days"
   | "spaces"
+  | "tags"
   | "barcode"
   | "update"
   | null;
@@ -140,6 +151,7 @@ const labels = {
   configAI: "AI 识别服务",
   days: "到期提醒时间",
   spaces: "空间与位置",
+  tags: "标签管理",
   barcode: "商品条码库",
   update: "应用更新",
 };
@@ -155,9 +167,12 @@ const ItemsTab = memo(function ItemsTab({
   items,
   days,
   allRooms,
+  availableTags,
   room,
+  tag,
   query,
   onRoom,
+  onTag,
   onQuery,
   onItem,
   searchInputRef,
@@ -166,9 +181,12 @@ const ItemsTab = memo(function ItemsTab({
   items: Item[];
   days: number;
   allRooms: string[];
+  availableTags: string[];
   room: string;
+  tag: string;
   query: string;
   onRoom: (r: string) => void;
+  onTag: (t: string) => void;
   onQuery: (q: string) => void;
   onItem: (i: Item) => void;
   searchInputRef: RefObject<TextInput | null>;
@@ -176,15 +194,24 @@ const ItemsTab = memo(function ItemsTab({
 }) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return items.filter(
-      (i) =>
-        (room === "全部" || i.room === room) &&
-        (!q ||
-          [i.name, i.room, i.place, i.barcode].some((v) =>
-            v.toLowerCase().includes(q),
-          )),
-    );
-  }, [items, room, query]);
+    return items.filter((i) => {
+      if (room !== "全部" && i.room !== room) return false;
+      const tags = getItemTags(i);
+      if (tag !== "全部" && !tags.includes(tag)) return false;
+      if (!q) return true;
+      return [i.name, i.room, i.place, i.barcode, ...tags].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [items, room, tag, query]);
+
+  const filterTags = useMemo(
+    () =>
+      tag !== "全部" && !availableTags.includes(tag)
+        ? [tag, ...availableTags]
+        : availableTags,
+    [availableTags, tag],
+  );
 
   return (
     <ScrollView
@@ -215,10 +242,10 @@ const ItemsTab = memo(function ItemsTab({
           </View>
           <TextInput
             ref={searchInputRef}
-            accessibilityLabel="搜索物品或位置"
+            accessibilityLabel="搜索物品、位置或标签"
             value={query}
             onChangeText={onQuery}
-            placeholder="搜索物品、位置或条码"
+            placeholder="搜索物品、位置、标签或条码"
             placeholderTextColor={C.muted}
             style={{
               flex: 1,
@@ -235,15 +262,47 @@ const ItemsTab = memo(function ItemsTab({
             </Btn>
           )}
         </View>
-        <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-          {["全部", ...allRooms].map((r) => (
-            <Chip
-              key={r}
-              title={r}
-              active={room === r}
-              onPress={() => onRoom(r)}
-            />
-          ))}
+        <View style={{ gap: 10 }}>
+          <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+            {["全部", ...allRooms].map((r) => (
+              <Chip
+                key={r}
+                title={r}
+                active={room === r}
+                onPress={() => onRoom(r)}
+              />
+            ))}
+          </View>
+          {filterTags.length > 0 && (
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              style={{ flexGrow: 0 }}
+              contentContainerStyle={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 7,
+                paddingRight: 4,
+              }}
+            >
+              <TagPill
+                title="全部标签"
+                active={tag === "全部"}
+                onPress={() => onTag("全部")}
+              />
+              {filterTags.map((t) => (
+                <TagPill
+                  key={t}
+                  title={t}
+                  prefix="#"
+                  active={tag === t}
+                  onPress={() => onTag(tag === t ? "全部" : t)}
+                />
+              ))}
+            </ScrollView>
+          )}
         </View>
         <ItemList
           items={filtered}
@@ -259,13 +318,25 @@ const SpacesTab = memo(function SpacesTab({
   allRooms,
   items,
   frame,
+  mode,
+  onMode,
+  usedTags,
+  tagStats,
   onOpenRoom,
+  onOpenTag,
+  onManageTags,
   scrollRef,
 }: {
   allRooms: string[];
   items: Item[];
   frame: number;
+  mode: "rooms" | "tags";
+  onMode: (m: "rooms" | "tags") => void;
+  usedTags: string[];
+  tagStats: Map<string, { count: number; qty: number }>;
   onOpenRoom: (r: string) => void;
+  onOpenTag: (t: string) => void;
+  onManageTags: () => void;
   scrollRef: RefObject<ScrollView | null>;
 }) {
   const grouped = useMemo(() => {
@@ -288,62 +359,166 @@ const SpacesTab = memo(function SpacesTab({
       style={tabScrollStyle}
       contentContainerStyle={tabScrollContent}
     >
-      <View style={[between, { marginVertical: 12, marginBottom: 20 }]}>
+      <View style={[between, { marginVertical: 12, marginBottom: 20, gap: 10 }]}>
         <T size={27} w="900">
-          {titleMap.spaces}
+          {mode === "rooms" ? titleMap.spaces : "标签分类"}
         </T>
-      </View>
-      <View style={{ gap: 12 }}>
-        {Array.from(
-          { length: Math.ceil(allRooms.length / 2) },
-          (_, rowIdx) => {
-            const pair = allRooms.slice(rowIdx * 2, rowIdx * 2 + 2);
+        <View
+          style={{
+            ...box,
+            borderRadius: 12,
+            borderColor: "#d1d3c7",
+            backgroundColor: C.white,
+            padding: 3,
+            ...row,
+            gap: 2,
+          }}
+        >
+          {[
+            ["rooms", "按空间"],
+            ["tags", "按标签"],
+          ].map(([id, label]) => {
+            const active = mode === id;
             return (
-              <View key={rowIdx} style={{ flexDirection: "row", gap: 12 }}>
-                {pair.map((r, offset) => {
-                  const i = rowIdx * 2 + offset,
-                    Icon = roomIcons[i] || Archive,
-                    stat = grouped.get(r) || { count: 0, qty: 0 };
-                  return (
-                    <Btn
-                      key={r}
-                      onPress={() => onOpenRoom(r)}
-                      style={{
-                        ...box,
-                        flex: 1,
-                        minWidth: 0,
-                        backgroundColor: [
-                          C.peach,
-                          C.blue,
-                          C.green,
-                          "#f2dcd1",
-                          "#eee4c7",
-                          "#e2e5d8",
-                        ][i % 6],
-                        padding: frame < 350 ? 12 : 15,
-                        gap: 9,
-                        borderBottomWidth: 3,
-                      }}
-                    >
-                      <View style={between}>
-                        <Icon size={28} color={C.ink} />
-                        <ChevronRight size={16} />
-                      </View>
-                      <T size={18} w="800">
-                        {r}
-                      </T>
-                      <T color={C.muted} size={12}>
-                        {stat.count} 种 · {stat.qty} 件物品
-                      </T>
-                    </Btn>
-                  );
-                })}
-                {pair.length === 1 && <View style={{ flex: 1 }} />}
-              </View>
+              <Btn
+                key={id}
+                label={label}
+                onPress={() => onMode(id as "rooms" | "tags")}
+                style={{
+                  borderRadius: 9,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  backgroundColor: active ? C.ink : "transparent",
+                }}
+              >
+                <T
+                  size={12}
+                  w={active ? "700" : "600"}
+                  color={active ? "#fff" : C.muted}
+                >
+                  {label}
+                </T>
+              </Btn>
             );
-          },
-        )}
+          })}
+        </View>
       </View>
+      {mode === "rooms" ? (
+        <View style={{ gap: 12 }}>
+          {Array.from(
+            { length: Math.ceil(allRooms.length / 2) },
+            (_, rowIdx) => {
+              const pair = allRooms.slice(rowIdx * 2, rowIdx * 2 + 2);
+              return (
+                <View key={rowIdx} style={{ flexDirection: "row", gap: 12 }}>
+                  {pair.map((r, offset) => {
+                    const i = rowIdx * 2 + offset,
+                      Icon = roomIcons[i] || Archive,
+                      stat = grouped.get(r) || { count: 0, qty: 0 };
+                    return (
+                      <Btn
+                        key={r}
+                        onPress={() => onOpenRoom(r)}
+                        style={{
+                          ...box,
+                          flex: 1,
+                          minWidth: 0,
+                          backgroundColor: [
+                            C.peach,
+                            C.blue,
+                            C.green,
+                            "#f2dcd1",
+                            "#eee4c7",
+                            "#e2e5d8",
+                          ][i % 6],
+                          padding: frame < 350 ? 12 : 15,
+                          gap: 9,
+                          borderBottomWidth: 3,
+                        }}
+                      >
+                        <View style={between}>
+                          <Icon size={28} color={C.ink} />
+                          <ChevronRight size={16} />
+                        </View>
+                        <T size={18} w="800">
+                          {r}
+                        </T>
+                        <T color={C.muted} size={12}>
+                          {stat.count} 种 · {stat.qty} 件物品
+                        </T>
+                      </Btn>
+                    );
+                  })}
+                  {pair.length === 1 && <View style={{ flex: 1 }} />}
+                </View>
+              );
+            },
+          )}
+        </View>
+      ) : usedTags.length ? (
+        <View style={{ gap: 12 }}>
+          {Array.from(
+            { length: Math.ceil(usedTags.length / 2) },
+            (_, rowIdx) => {
+              const pair = usedTags.slice(rowIdx * 2, rowIdx * 2 + 2);
+              return (
+                <View key={rowIdx} style={{ flexDirection: "row", gap: 12 }}>
+                  {pair.map((t) => {
+                    const stat = tagStats.get(t) || { count: 0, qty: 0 };
+                    return (
+                      <Btn
+                        key={t}
+                        label={"查看标签 " + t}
+                        onPress={() => onOpenTag(t)}
+                        style={{
+                          ...box,
+                          flex: 1,
+                          minWidth: 0,
+                          backgroundColor: C.tagBg,
+                          padding: frame < 350 ? 12 : 15,
+                          gap: 9,
+                          borderBottomWidth: 3,
+                        }}
+                      >
+                        <View style={between}>
+                          <Tag size={24} color={C.ink} />
+                          <ChevronRight size={16} color={C.ink} />
+                        </View>
+                        <T size={17} w="800" lines={1}>
+                          #{t}
+                        </T>
+                        <T color={C.muted} size={12}>
+                          {stat.count} 种 · {stat.qty} 件物品
+                        </T>
+                      </Btn>
+                    );
+                  })}
+                  {pair.length === 1 && <View style={{ flex: 1 }} />}
+                </View>
+              );
+            },
+          )}
+        </View>
+      ) : (
+        <View style={{ alignItems: "center", gap: 6 }}>
+          <Empty>还没有给物品添加标签</Empty>
+          <Btn
+            label="管理常用标签"
+            onPress={onManageTags}
+            style={{
+              ...box,
+              borderColor: "#d1d3c7",
+              backgroundColor: C.white,
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+            }}
+          >
+            <T size={13} w="700">
+              管理常用标签
+            </T>
+          </Btn>
+        </View>
+      )}
     </ScrollView>
   );
 });
@@ -365,7 +540,8 @@ function itemsChanged(a: Item[], b: Item[]): boolean {
       x.expiry !== y.expiry ||
       x.min !== y.min ||
       x.unit !== y.unit ||
-      x.barcode !== y.barcode
+      x.barcode !== y.barcode ||
+      !sameTags(x.tags, y.tags)
     ) {
       return true;
     }
@@ -383,6 +559,7 @@ export default function App({
     frame = Math.min(width, 496);
   const [items, setItems] = useState<Item[]>([]),
     [s, setS] = useState<Settings>(defaults),
+    [presetTags, setPresetTags] = useState<string[]>(defaultPresetTags),
     [ready, setReady] = useState(false),
     [initError, setInitError] = useState(""),
     [retry, setRetry] = useState(0);
@@ -395,6 +572,8 @@ export default function App({
     [selected, select] = useState(""),
     [query, setQuery] = useState(""),
     [room, setRoom] = useState("全部"),
+    [tag, setTag] = useState("全部"),
+    [spaceMode, setSpaceMode] = useState<"rooms" | "tags">("rooms"),
     [alertType, setAlert] = useState("all"),
     [notice, toast] = useState(""),
     [barcode, setBarcode] = useState(""),
@@ -547,9 +726,10 @@ export default function App({
     let live = true;
     async function load() {
       try {
-        const [list, settings] = await Promise.all([
+        const [list, settings, rawTags] = await Promise.all([
           readData("items"),
           readData("settings"),
+          readData("tags"),
         ]);
         const data =
           list === null
@@ -573,6 +753,20 @@ export default function App({
                 ),
               ),
             );
+          }
+          if (rawTags === null) {
+            setPresetTags([...defaultPresetTags]);
+          } else {
+            try {
+              const parsedTags = JSON.parse(rawTags);
+              setPresetTags(
+                Array.isArray(parsedTags)
+                  ? normalizeTags(parsedTags)
+                  : [...defaultPresetTags],
+              );
+            } catch {
+              setPresetTags([...defaultPresetTags]);
+            }
           }
           setReady(true);
         }
@@ -637,6 +831,12 @@ export default function App({
       .then(() => writeData("settings", JSON.stringify(s)))
       .catch(() => message("配置保存失败，请检查设备存储空间"));
   }, [s, ready]);
+  useEffect(() => {
+    if (!ready) return;
+    writes.current = writes.current
+      .then(() => writeData("tags", JSON.stringify(presetTags)))
+      .catch(() => message("标签保存失败，请检查设备存储空间"));
+  }, [presetTags, ready]);
   useEffect(() => {
     if (!ready) return;
     notifs.current = notifs.current
@@ -786,6 +986,7 @@ export default function App({
       }
       if (t === "items" && !opts?.keepFilter) {
         setRoom("全部");
+        setTag("全部");
         setQuery("");
         scrollTop("items", false);
       }
@@ -941,6 +1142,42 @@ export default function App({
       }, {}),
     [liveItems],
   );
+  const tagStats = useMemo(() => {
+    const map = new Map<string, { count: number; qty: number }>();
+    for (const item of liveItems) {
+      for (const t of getItemTags(item)) {
+        const cur = map.get(t) || { count: 0, qty: 0 };
+        cur.count += 1;
+        cur.qty += item.quantity;
+        map.set(t, cur);
+      }
+    }
+    return map;
+  }, [liveItems]);
+  const usedTags = useMemo(
+    () =>
+      [...tagStats.entries()]
+        .sort(
+          (a, b) =>
+            b[1].count - a[1].count ||
+            b[1].qty - a[1].qty ||
+            a[0].localeCompare(b[0], "zh-CN"),
+        )
+        .map(([t]) => t),
+    [tagStats],
+  );
+  const allTags = useMemo(
+    () => normalizeTags([...usedTags, ...presetTags]),
+    [usedTags, presetTags],
+  );
+  const taggedItemCount = useMemo(
+    () => liveItems.filter((i) => getItemTags(i).length > 0).length,
+    [liveItems],
+  );
+  const itemTagSets = useMemo(
+    () => liveItems.map((i) => getItemTags(i)),
+    [liveItems],
+  );
   const period = useMemo(() => dayPeriod(), [timeTick]);
   function save(item: Item) {
     setItems((prev) => [...prev.filter((i) => i.id !== item.id), item]);
@@ -1035,10 +1272,24 @@ export default function App({
   );
   const goHome = useCallback(() => go("home"), [go]);
   const goItems = useCallback(() => go("items"), [go]);
-  const goSpaces = useCallback(() => go("spaces"), [go]);
+  const goSpaces = useCallback(() => {
+    setSpaceMode("rooms");
+    go("spaces");
+  }, [go]);
   const openRoomItems = useCallback(
     (r: string) => {
       setRoom(r);
+      setTag("全部");
+      setQuery("");
+      scrollTop("items", false);
+      go("items", { keepFilter: true });
+    },
+    [go, scrollTop],
+  );
+  const openTagItems = useCallback(
+    (t: string) => {
+      setRoom("全部");
+      setTag(t);
       setQuery("");
       scrollTop("items", false);
       go("items", { keepFilter: true });
@@ -1075,13 +1326,14 @@ export default function App({
     busy(true);
     aiError("");
     try {
-      const o = await identify(photo, s);
+      const o = await identify(photo, s, allTags);
       if (token === aiSession.current) {
         setDraft({
           ...newItem(defaultRoom),
           name: o.name,
           unit: o.unit,
           expiry: validDate(o.expiry) ? o.expiry : "",
+          tags: o.tags,
         });
         setModal("edit");
         message("识别完成，请核对后保存");
@@ -1094,7 +1346,7 @@ export default function App({
     }
   }
   const openConfig = useCallback(
-    (m: "configAI" | "sync" | "days" | "spaces" | "barcode" | "update") => {
+    (m: "configAI" | "sync" | "days" | "spaces" | "tags" | "barcode" | "update") => {
       backAI(false);
       backScan(false);
       setModal(m);
@@ -1254,9 +1506,12 @@ export default function App({
             items={liveItems}
             days={s.days}
             allRooms={allRooms}
+            availableTags={usedTags}
             room={room}
+            tag={tag}
             query={query}
             onRoom={setRoom}
+            onTag={setTag}
             onQuery={setQuery}
             onItem={detail}
             searchInputRef={searchInputRef}
@@ -1266,7 +1521,13 @@ export default function App({
             allRooms={allRooms}
             items={liveItems}
             frame={frame}
+            mode={spaceMode}
+            onMode={setSpaceMode}
+            usedTags={usedTags}
+            tagStats={tagStats}
             onOpenRoom={openRoomItems}
+            onOpenTag={openTagItems}
+            onManageTags={() => openConfig("tags")}
             scrollRef={spacesScrollRef}
           />
           <ScrollView
@@ -1285,6 +1546,8 @@ export default function App({
             <SettingsPage
               s={s}
               count={liveItems.length}
+              tagCount={allTags.length}
+              taggedItemCount={taggedItemCount}
               open={openConfig}
               availableUpdate={availableUpdate}
               toggle={toggleNotify}
@@ -1588,6 +1851,7 @@ export default function App({
                   item={draft}
                   availableRooms={allRooms}
                   spacePlaces={s.spacePlaces}
+                  availableTags={allTags}
                   onSave={(i) => {
                     save(i);
                     close();
@@ -1604,6 +1868,7 @@ export default function App({
                     setModal("edit");
                   }}
                   onSave={save}
+                  onTag={openTagItems}
                   onDelete={() => {
                     save({ ...current, deleted: true, updated: Date.now() });
                     close();
@@ -1615,7 +1880,7 @@ export default function App({
                 <View style={{ gap: 14 }}>
                   {!aiConfigured && (
                     <T style={ss.hint}>
-                      拍下包装正面，识别名称、单位和可见的到期日。保存前可以逐项修改。
+                      拍下包装正面，识别名称、单位、标签和可见的到期日。保存前可以逐项修改。
                     </T>
                   )}
                   {photo && (
@@ -1769,6 +2034,44 @@ export default function App({
                     }));
                     close();
                     message("空间与位置已保存");
+                  }}
+                />
+              )}
+              {shownModal === "tags" && (
+                <TagConfig
+                  tags={allTags}
+                  itemTagSets={itemTagSets}
+                  onSave={(nextPresetTags, ops: TagOp[]) => {
+                    if (ops.length) {
+                      const now = Date.now();
+                      setItems((prev) =>
+                        prev.map((it) => {
+                          if (it.deleted) return it;
+                          const nextTags = applyTagOps(it.tags, ops);
+                          return !sameTags(it.tags, nextTags)
+                            ? { ...it, tags: nextTags, updated: now }
+                            : it;
+                        }),
+                      );
+                      if (tag !== "全部") {
+                        let nextFilter = tag;
+                        for (const op of ops) {
+                          if (op.type === "rename" && nextFilter === op.from) {
+                            nextFilter = op.to;
+                          } else if (
+                            op.type === "delete" &&
+                            nextFilter === op.name
+                          ) {
+                            nextFilter = "全部";
+                          }
+                        }
+                        setTag(nextFilter);
+                      }
+                      scheduleAutoPush();
+                    }
+                    setPresetTags(normalizeTags(nextPresetTags));
+                    close();
+                    message("标签配置已保存");
                   }}
                 />
               )}

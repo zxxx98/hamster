@@ -20,6 +20,7 @@ export type Item = {
   min: number;
   expiry: string;
   kind: string;
+  tags?: string[];
   icon?: string;
   image?: string;
   barcode: string;
@@ -201,6 +202,64 @@ export function sanitizeSyncSettings(s: Settings): Settings {
   return cleaned;
 }
 export const rooms = ["厨房", "卫生间", "客厅", "卧室", "储藏室", "玄关"];
+export const MAX_TAG_LENGTH = 16;
+export const MAX_ITEM_TAGS = 8;
+export const defaultPresetTags = [
+  "食品",
+  "日用",
+  "清洁",
+  "药品",
+  "个护",
+  "常备",
+  "囤货",
+  "应急",
+];
+export type TagOp =
+  | { type: "rename"; from: string; to: string }
+  | { type: "delete"; name: string };
+export function normalizeTag(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().replace(/^[#＃]+/, "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return Array.from(cleaned).slice(0, MAX_TAG_LENGTH).join("").trim();
+}
+export function normalizeTags(raw: unknown, limit = Infinity): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    const clean = normalizeTag(entry);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+export function getItemTags(item: Pick<Item, "tags">): string[] {
+  return normalizeTags(item.tags, MAX_ITEM_TAGS);
+}
+export function sameTags(a?: string[], b?: string[]): boolean {
+  const left = normalizeTags(a, MAX_ITEM_TAGS);
+  const right = normalizeTags(b, MAX_ITEM_TAGS);
+  return left.length === right.length && left.every((t, i) => t === right[i]);
+}
+export function applyTagOps(tags: string[] | undefined, ops: TagOp[]): string[] {
+  let cur = getItemTags({ tags });
+  for (const op of ops) {
+    if (op.type === "rename") {
+      cur = normalizeTags(
+        cur.map((t) => (t === op.from ? op.to : t)),
+        MAX_ITEM_TAGS,
+      );
+    } else {
+      cur = cur.filter((t) => t !== op.name);
+    }
+  }
+  return cur;
+}
 export const localDate = (d = new Date()) =>
   [
     d.getFullYear(),
@@ -234,6 +293,7 @@ export const newItem = (defaultRoom = "厨房"): Item => ({
   min: 0,
   expiry: "",
   kind: "box",
+  tags: [],
   icon: "",
   image: "",
   barcode: "",
@@ -249,21 +309,22 @@ export function seed(): Item[] {
     number,
     number,
     string,
+    string[],
   ][] = [
-    ["每日鲜牛奶", "厨房", "冰箱冷藏层", 2, "盒", 0, 3, "milk"],
-    ["原木抽纸", "客厅", "电视柜下层", 1, "包", 2, 0, "tissue"],
-    ["特级初榨橄榄油", "厨房", "调味品柜", 1, "瓶", 0, 120, "oil"],
-    ["燕麦酸奶", "厨房", "冰箱冷藏层", 4, "杯", 0, 5, "milk"],
-    ["氨基酸洗手液", "卫生间", "洗手台下", 1, "瓶", 1, 0, "soap"],
-    ["维生素 C", "卧室", "床头柜", 1, "瓶", 0, 7, "med"],
-    ["厨房纸巾", "厨房", "水槽下柜", 3, "卷", 1, 0, "tissue"],
-    ["换季收纳袋", "储藏室", "置物架上层", 5, "个", 1, 0, "box"],
-    ["备用口罩", "玄关", "鞋柜抽屉", 10, "只", 3, 0, "box"],
-    ["洗衣液", "卫生间", "洗衣机旁", 2, "瓶", 0, 180, "soap"],
-    ["碱性电池", "客厅", "电视柜抽屉", 8, "节", 2, 0, "box"],
-    ["急救敷贴", "卧室", "药箱", 9, "片", 2, 280, "med"],
+    ["每日鲜牛奶", "厨房", "冰箱冷藏层", 2, "盒", 0, 3, "milk", ["食品", "常备"]],
+    ["原木抽纸", "客厅", "电视柜下层", 1, "包", 2, 0, "tissue", ["日用", "常备", "囤货"]],
+    ["特级初榨橄榄油", "厨房", "调味品柜", 1, "瓶", 0, 120, "oil", ["食品"]],
+    ["燕麦酸奶", "厨房", "冰箱冷藏层", 4, "杯", 0, 5, "milk", ["食品"]],
+    ["氨基酸洗手液", "卫生间", "洗手台下", 1, "瓶", 1, 0, "soap", ["日用", "清洁"]],
+    ["维生素 C", "卧室", "床头柜", 1, "瓶", 0, 7, "med", ["药品", "常备"]],
+    ["厨房纸巾", "厨房", "水槽下柜", 3, "卷", 1, 0, "tissue", ["日用", "清洁"]],
+    ["换季收纳袋", "储藏室", "置物架上层", 5, "个", 1, 0, "box", ["日用", "换季"]],
+    ["备用口罩", "玄关", "鞋柜抽屉", 10, "只", 3, 0, "box", ["日用", "应急"]],
+    ["洗衣液", "卫生间", "洗衣机旁", 2, "瓶", 0, 180, "soap", ["清洁", "囤货"]],
+    ["碱性电池", "客厅", "电视柜抽屉", 8, "节", 2, 0, "box", ["日用", "应急"]],
+    ["急救敷贴", "卧室", "药箱", 9, "片", 2, 280, "med", ["药品", "应急"]],
   ];
-  return rows.map(([name, room, place, quantity, unit, min, days, kind], i) => {
+  return rows.map(([name, room, place, quantity, unit, min, days, kind, tags], i) => {
     const d = new Date();
     d.setDate(d.getDate() + days);
     return {
@@ -277,6 +338,7 @@ export function seed(): Item[] {
       min,
       expiry: days ? localDate(d) : "",
       kind,
+      tags,
       updated: Date.now() - i * 60000,
     };
   });
@@ -309,6 +371,10 @@ export function validateList(x: unknown): x is Item[] {
         Number.isFinite(r.updated) &&
         (!r.expiry || validDate(r.expiry)) &&
         (!("icon" in r) || typeof r.icon === "string") &&
+        (!("tags" in r) ||
+          r.tags === undefined ||
+          (Array.isArray(r.tags) &&
+            r.tags.every((t: unknown) => typeof t === "string"))) &&
         (!("image" in r) ||
           (typeof r.image === "string" &&
             (!r.image ||

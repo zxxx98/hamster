@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Switch, View } from "react-native";
 import {
   Bell,
@@ -14,14 +14,31 @@ import {
   Check,
   ScanBarcode,
   Download,
+  Tags,
 } from "lucide-react-native";
-import { C, T, Btn, Field, Primary, Chip, row, between, box, ss } from "./ui";
+import {
+  C,
+  T,
+  Btn,
+  Field,
+  Primary,
+  Chip,
+  TagPill,
+  row,
+  between,
+  box,
+  ss,
+} from "./ui";
 import {
   BarcodeProvider,
   Settings,
+  TagOp,
+  applyTagOps,
   barcodeProviderLabel,
   hasDomesticBarcodeConfig,
   hasSyncConfig,
+  normalizeTag,
+  normalizeTags,
   sanitizeBarcodeSettings,
   sanitizeSyncSettings,
   sanitizeUpdateSettings,
@@ -40,10 +57,12 @@ import {
 type Props = {
   s: Settings;
   open: (
-    f: "sync" | "configAI" | "days" | "spaces" | "barcode" | "update",
+    f: "sync" | "configAI" | "days" | "spaces" | "tags" | "barcode" | "update",
   ) => void;
   toggle: () => void;
   count: number;
+  tagCount: number;
+  taggedItemCount: number;
   availableUpdate?: ReleaseInfo | null;
 };
 export const SettingsPage = memo(function SettingsPage({
@@ -51,6 +70,8 @@ export const SettingsPage = memo(function SettingsPage({
   open,
   toggle,
   count,
+  tagCount,
+  taggedItemCount,
   availableUpdate,
 }: Props) {
   const spaceNames = Object.keys(s.spacePlaces);
@@ -67,6 +88,14 @@ export const SettingsPage = memo(function SettingsPage({
       label: "空间与位置",
       sub: `${spaceNames.length} 个空间 · ${Object.values(s.spacePlaces).reduce((sum, list) => sum + list.length, 0)} 个常用位置`,
       fn: () => open("spaces"),
+    },
+    {
+      icon: Tags,
+      label: "标签管理",
+      sub: tagCount
+        ? `${tagCount} 个标签 · 已标记 ${taggedItemCount} 种物品`
+        : "添加常用标签，便于跨空间筛选",
+      fn: () => open("tags"),
     },
     {
       icon: Bell,
@@ -737,6 +766,301 @@ export function SpaceConfig({
         </T>
       )}
       <Primary label="保存空间配置" onPress={() => onSave(draft, renames)} />
+    </View>
+  );
+}
+
+export function TagConfig({
+  tags,
+  itemTagSets,
+  onSave,
+}: {
+  tags: string[];
+  itemTagSets: string[][];
+  onSave: (nextPresetTags: string[], ops: TagOp[]) => void;
+}) {
+  const [draftTags, setDraftTags] = useState<string[]>(() =>
+    normalizeTags(tags),
+  );
+  const [active, setActive] = useState(() => normalizeTags(tags)[0] || "");
+  const [newTag, setNewTag] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameVal, setRenameVal] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [ops, setOps] = useState<TagOp[]>([]);
+  const [error, setError] = useState("");
+
+  const previewCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const tagSet of itemTagSets) {
+      for (const t of applyTagOps(tagSet, ops)) {
+        counts[t] = (counts[t] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [itemTagSets, ops]);
+
+  function addTag() {
+    const clean = normalizeTag(newTag);
+    if (!clean) return setError("请输入要新增的标签名称");
+    const existing = draftTags.find(
+      (t) => t.toLowerCase() === clean.toLowerCase(),
+    );
+    if (existing) return setError("标签「" + existing + "」已存在");
+    setError("");
+    setDraftTags((prev) => [...prev, clean]);
+    setActive(clean);
+    setNewTag("");
+    setRenaming(false);
+    setConfirmDelete(false);
+  }
+
+  const cleanRename = normalizeTag(renameVal);
+  const mergeTarget = cleanRename
+    ? draftTags.find(
+        (t) => t !== active && t.toLowerCase() === cleanRename.toLowerCase(),
+      )
+    : undefined;
+
+  function confirmRename() {
+    if (!active) return;
+    if (!cleanRename) return setError("请输入新的标签名称");
+    if (cleanRename === active) {
+      setRenaming(false);
+      setError("");
+      return;
+    }
+    setError("");
+    if (mergeTarget) {
+      setDraftTags((prev) => prev.filter((t) => t !== active));
+      setOps((prev) => [
+        ...prev,
+        { type: "rename", from: active, to: mergeTarget },
+      ]);
+      setActive(mergeTarget);
+    } else {
+      setDraftTags((prev) =>
+        prev.map((t) => (t === active ? cleanRename : t)),
+      );
+      setOps((prev) => [
+        ...prev,
+        { type: "rename", from: active, to: cleanRename },
+      ]);
+      setActive(cleanRename);
+    }
+    setRenaming(false);
+    setConfirmDelete(false);
+  }
+
+  function performDelete(name: string) {
+    setError("");
+    const next = draftTags.filter((t) => t !== name);
+    setDraftTags(next);
+    setOps((prev) => [...prev, { type: "delete", name }]);
+    setActive(next[0] || "");
+    setRenaming(false);
+    setConfirmDelete(false);
+  }
+
+  const activeCount = active ? previewCounts[active] || 0 : 0;
+
+  return (
+    <View style={{ gap: 15 }}>
+      <T style={ss.hint}>
+        管理常用标签。重命名或合并标签会同步更新对应物品，删除标签不会删除物品本身。
+      </T>
+      <View style={{ gap: 8 }}>
+        <T size={13} w="700">
+          全部标签（点击管理）
+        </T>
+        {draftTags.length ? (
+          <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+            {draftTags.map((t) => (
+              <TagPill
+                key={t}
+                title={t}
+                prefix="#"
+                active={t === active}
+                onPress={() => {
+                  setActive(t);
+                  setRenaming(false);
+                  setConfirmDelete(false);
+                  setError("");
+                }}
+              />
+            ))}
+          </View>
+        ) : (
+          <T size={12} color={C.muted}>
+            暂无标签，可在下方添加
+          </T>
+        )}
+        <View style={[row, { gap: 8, alignItems: "flex-end", marginTop: 4 }]}>
+          <Field
+            flex
+            label="新增标签"
+            placeholder="例如 常备、山姆、宝宝"
+            value={newTag}
+            onChange={(t) => {
+              setNewTag(t);
+              if (error) setError("");
+            }}
+            onSubmit={addTag}
+          />
+          <Btn
+            label="添加标签"
+            onPress={addTag}
+            style={{
+              ...box,
+              minHeight: 44,
+              paddingHorizontal: 16,
+              backgroundColor: C.yellow,
+              justifyContent: "center",
+              alignItems: "center",
+            }}
+          >
+            <T size={14} w="800">
+              添加
+            </T>
+          </Btn>
+        </View>
+      </View>
+
+      {!!active && (
+        <View style={{ ...ss.card, padding: 14, gap: 12 }}>
+          <View style={[between, { gap: 8 }]}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <T size={16} w="800" lines={1}>
+                #{active}
+              </T>
+              <T size={12} color={C.muted}>
+                当前有 {activeCount} 种物品使用
+              </T>
+            </View>
+            <View style={[row, { gap: 8, flexShrink: 0 }]}>
+              <Btn
+                label="重命名标签"
+                onPress={() => {
+                  setRenameVal(active);
+                  setRenaming((x) => !x);
+                  setConfirmDelete(false);
+                  setError("");
+                }}
+                style={{
+                  ...box,
+                  borderColor: "#d1d3c7",
+                  backgroundColor: C.paper,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  ...row,
+                  gap: 4,
+                }}
+              >
+                <Pencil size={13} color={C.ink} />
+                <T size={12} w="600">
+                  重命名
+                </T>
+              </Btn>
+              <Btn
+                label="删除标签"
+                onPress={() => {
+                  if (activeCount === 0) {
+                    performDelete(active);
+                    return;
+                  }
+                  setConfirmDelete((x) => !x);
+                  setRenaming(false);
+                  setError("");
+                }}
+                style={{
+                  ...box,
+                  borderColor: "#e5c3bd",
+                  backgroundColor: "#fdf3f1",
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  ...row,
+                  gap: 4,
+                }}
+              >
+                <Trash2 size={13} color={C.red} />
+                <T size={12} w="600" color={C.red}>
+                  删除
+                </T>
+              </Btn>
+            </View>
+          </View>
+
+          {renaming && (
+            <View style={{ gap: 8 }}>
+              <View style={[row, { gap: 8, alignItems: "flex-end" }]}>
+                <Field
+                  flex
+                  label="新标签名称"
+                  value={renameVal}
+                  onChange={(t) => {
+                    setRenameVal(t);
+                    if (error) setError("");
+                  }}
+                  onSubmit={confirmRename}
+                />
+                <Btn
+                  label={mergeTarget ? "合并标签" : "确定重命名"}
+                  onPress={confirmRename}
+                  style={{
+                    ...box,
+                    minHeight: 44,
+                    paddingHorizontal: 14,
+                    backgroundColor: C.yellow,
+                    justifyContent: "center",
+                  }}
+                >
+                  <T size={13} w="700">
+                    {mergeTarget ? "合并" : "确定"}
+                  </T>
+                </Btn>
+              </View>
+              {mergeTarget && (
+                <T size={12} color={C.muted}>
+                  「{mergeTarget}」已存在，确认后将把「{active}」合并到「
+                  {mergeTarget}」
+                </T>
+              )}
+            </View>
+          )}
+
+          {confirmDelete && (
+            <View
+              style={{
+                borderTopWidth: 1,
+                borderTopColor: C.gray,
+                paddingTop: 10,
+                gap: 10,
+              }}
+            >
+              <T size={12} color={C.red}>
+                删除标签「{active}」将从 {activeCount} 种物品中移除该标签，不会删除物品本身。
+              </T>
+              <View style={between}>
+                <Btn onPress={() => setConfirmDelete(false)}>
+                  <T size={13}>保留标签</T>
+                </Btn>
+                <Btn onPress={() => performDelete(active)}>
+                  <T size={13} color={C.red} w="700">
+                    确认删除
+                  </T>
+                </Btn>
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+
+      {!!error && (
+        <T color={C.red} size={13}>
+          {error}
+        </T>
+      )}
+      <Primary label="保存标签配置" onPress={() => onSave(draftTags, ops)} />
     </View>
   );
 }
