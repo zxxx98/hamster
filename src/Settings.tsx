@@ -15,6 +15,7 @@ import {
   ScanBarcode,
   Download,
   Tags,
+  Cloud,
 } from "lucide-react-native";
 import {
   C,
@@ -31,11 +32,11 @@ import {
 } from "./ui";
 import {
   BarcodeProvider,
+  ServiceId,
   Settings,
   TagOp,
   applyTagOps,
-  barcodeProviderLabel,
-  hasDomesticBarcodeConfig,
+  getServiceSummary,
   hasSyncConfig,
   normalizeTag,
   normalizeTags,
@@ -56,119 +57,40 @@ import {
 } from "./updater";
 type Props = {
   s: Settings;
-  open: (
-    f: "sync" | "configAI" | "days" | "spaces" | "tags" | "barcode" | "update",
-  ) => void;
+  open: (f: "days" | "spaces" | "tags" | "services" | "update") => void;
   toggle: () => void;
   count: number;
   tagCount: number;
   taggedItemCount: number;
   availableUpdate?: ReleaseInfo | null;
 };
-export const SettingsPage = memo(function SettingsPage({
-  s,
-  open,
-  toggle,
-  count,
-  tagCount,
-  taggedItemCount,
-  availableUpdate,
-}: Props) {
-  const spaceNames = Object.keys(s.spacePlaces);
-  const rows: {
-    icon: typeof MapPin;
-    label: string;
-    sub: string;
-    fn: () => void;
-    sw?: boolean;
-    badge?: boolean;
-  }[] = [
-    {
-      icon: MapPin,
-      label: "空间与位置",
-      sub: `${spaceNames.length} 个空间 · ${Object.values(s.spacePlaces).reduce((sum, list) => sum + list.length, 0)} 个常用位置`,
-      fn: () => open("spaces"),
-    },
-    {
-      icon: Tags,
-      label: "标签管理",
-      sub: tagCount
-        ? `${tagCount} 个标签 · 已标记 ${taggedItemCount} 种物品`
-        : "添加常用标签，便于跨空间筛选",
-      fn: () => open("tags"),
-    },
-    {
-      icon: Bell,
-      label: "本地通知",
-      sub: "由系统发送，到期与补货时提醒",
-      fn: toggle,
-      sw: true,
-    },
-    {
-      icon: Clock3,
-      label: "到期提醒时间",
-      sub: "提前 " + s.days + " 天提醒",
-      fn: () => open("days"),
-    },
-    {
-      icon: RefreshCw,
-      label: "远端同步",
-      sub: hasSyncConfig(s)
-        ? `${s.syncType} · ${s.autoSync ? "已开启自动同步" : "手动同步"}${s.lastSync ? " · " + s.lastSync : ""}`
-        : "WebDAV 或 Cloudflare R2",
-      fn: () => open("sync"),
-    },
-    {
-      icon: ScanBarcode,
-      label: "商品条码库",
-      sub: hasDomesticBarcodeConfig(s)
-        ? barcodeProviderLabel[s.barcodeProvider]
-        : "开源商品库（免配置）· 可配国内 69 码",
-      fn: () => open("barcode"),
-    },
-    {
-      icon: Sparkles,
-      label: "AI 识别服务",
-      sub: s.aiKey ? s.model : "配置视觉模型与密钥",
-      fn: () => open("configAI"),
-    },
-    {
-      icon: Download,
-      label: "检查更新",
-      sub: availableUpdate?.hasUpdate
-        ? `发现新版本 v${availableUpdate.latestVersion}`
-        : `当前版本 v${CURRENT_VERSION}`,
-      badge: Boolean(availableUpdate?.hasUpdate),
-      fn: () => open("update"),
-    },
-  ];
-  const placeTotal = Object.values(s.spacePlaces).reduce(
-    (sum, list) => sum + list.length,
-    0,
-  );
+type SettingsRow = {
+  icon: typeof MapPin;
+  label: string;
+  sub: string;
+  fn: () => void;
+  sw?: boolean;
+  badge?: boolean;
+};
+function SettingsGroup({
+  title,
+  rows,
+  notify,
+}: {
+  title: string;
+  rows: SettingsRow[];
+  notify: boolean;
+}) {
   return (
-    <View style={{ gap: 20 }}>
-      <View
-        style={{
-          ...box,
-          padding: 18,
-          backgroundColor: "#e1ebdc",
-          ...row,
-          gap: 14,
-        }}
+    <View>
+      <T
+        size={12}
+        w="700"
+        color={C.muted}
+        style={{ paddingHorizontal: 4, marginBottom: 8 }}
       >
-        <View style={{ flexShrink: 0 }}>
-          <HardDrive size={32} color={C.ink} />
-        </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <T size={18} w="800">
-            本机物品簿
-          </T>
-          <T size={12} color={C.muted} style={{ marginTop: 4 }}>
-            已保存在此设备 · {count} 种物品
-          </T>
-        </View>
-      </View>
+        {title}
+      </T>
       <View style={{ ...ss.card, paddingHorizontal: 15 }}>
         {rows.map((e, i) => (
           <Btn
@@ -196,7 +118,7 @@ export const SettingsPage = memo(function SettingsPage({
             {e.sw ? (
               <View pointerEvents="none" style={{ flexShrink: 0 }}>
                 <Switch
-                  value={s.notify}
+                  value={notify}
                   trackColor={{ false: "#d4d6ca", true: "#8ab18c" }}
                   thumbColor="#fffefa"
                 />
@@ -221,7 +143,185 @@ export const SettingsPage = memo(function SettingsPage({
       </View>
     </View>
   );
+}
+export const SettingsPage = memo(function SettingsPage({
+  s,
+  open,
+  toggle,
+  count,
+  tagCount,
+  taggedItemCount,
+  availableUpdate,
+}: Props) {
+  const spaceNames = Object.keys(s.spacePlaces);
+  const services = getServiceSummary(s);
+  const dailyRows: SettingsRow[] = [
+    {
+      icon: MapPin,
+      label: "空间与位置",
+      sub: `${spaceNames.length} 个空间 · ${Object.values(s.spacePlaces).reduce((sum, list) => sum + list.length, 0)} 个常用位置`,
+      fn: () => open("spaces"),
+    },
+    {
+      icon: Tags,
+      label: "标签管理",
+      sub: tagCount
+        ? `${tagCount} 个标签 · 已标记 ${taggedItemCount} 种物品`
+        : "添加常用标签，便于跨空间筛选",
+      fn: () => open("tags"),
+    },
+    {
+      icon: Bell,
+      label: "本地通知",
+      sub: "由系统发送，到期与补货时提醒",
+      fn: toggle,
+      sw: true,
+    },
+    {
+      icon: Clock3,
+      label: "到期提醒时间",
+      sub: "提前 " + s.days + " 天提醒",
+      fn: () => open("days"),
+    },
+  ];
+  const systemRows: SettingsRow[] = [
+    {
+      icon: Cloud,
+      label: "云端与识别服务",
+      sub: services.summary,
+      fn: () => open("services"),
+    },
+    {
+      icon: Download,
+      label: "检查更新",
+      sub: availableUpdate?.hasUpdate
+        ? `发现新版本 v${availableUpdate.latestVersion}`
+        : `当前版本 v${CURRENT_VERSION}`,
+      badge: Boolean(availableUpdate?.hasUpdate),
+      fn: () => open("update"),
+    },
+  ];
+  return (
+    <View style={{ gap: 18 }}>
+      <View
+        style={{
+          ...box,
+          padding: 18,
+          backgroundColor: "#e1ebdc",
+          ...row,
+          gap: 14,
+        }}
+      >
+        <View style={{ flexShrink: 0 }}>
+          <HardDrive size={32} color={C.ink} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <T size={18} w="800">
+            本机物品簿
+          </T>
+          <T size={12} color={C.muted} style={{ marginTop: 4 }}>
+            已保存在此设备 · {count} 种物品
+          </T>
+        </View>
+      </View>
+      <SettingsGroup title="日常设置" rows={dailyRows} notify={s.notify} />
+      <SettingsGroup title="服务与系统" rows={systemRows} notify={s.notify} />
+    </View>
+  );
 });
+export function ServiceConfig({
+  s,
+  onSelect,
+}: {
+  s: Settings;
+  onSelect: (target: ServiceId) => void;
+}) {
+  const services = getServiceSummary(s);
+  const items: {
+    id: ServiceId;
+    icon: typeof RefreshCw;
+    label: string;
+    sub: string;
+    status: string;
+    ready: boolean;
+  }[] = [
+    {
+      id: "sync",
+      icon: RefreshCw,
+      label: "远端同步",
+      sub: services.sync.detail,
+      status: services.sync.status,
+      ready: services.sync.ready,
+    },
+    {
+      id: "barcode",
+      icon: ScanBarcode,
+      label: "商品条码库",
+      sub: services.barcode.detail,
+      status: services.barcode.status,
+      ready: services.barcode.ready,
+    },
+    {
+      id: "configAI",
+      icon: Sparkles,
+      label: "AI 识别服务",
+      sub: services.ai.detail,
+      status: services.ai.status,
+      ready: services.ai.ready,
+    },
+  ];
+  return (
+    <View style={{ gap: 14 }}>
+      <T style={ss.hint}>
+        按需配置外部服务，不配置时仍可完整使用本机物品管理与开源商品条码查询。
+      </T>
+      <View style={{ ...ss.card, paddingHorizontal: 15 }}>
+        {items.map((item, i) => (
+          <Btn
+            key={item.id}
+            onPress={() => onSelect(item.id)}
+            style={[
+              row,
+              {
+                gap: 12,
+                paddingVertical: 16,
+                borderTopWidth: i ? 1 : 0,
+                borderColor: C.gray,
+              },
+            ]}
+          >
+            <View style={{ flexShrink: 0 }}>
+              <item.icon size={20} color={C.ink} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+              <T w="700">{item.label}</T>
+              <T size={12} color={C.muted} lines={1}>
+                {item.sub}
+              </T>
+            </View>
+            <View style={[row, { flexShrink: 0, gap: 7 }]}>
+              <View
+                style={{
+                  borderWidth: 1,
+                  borderRadius: 10,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  backgroundColor: item.ready ? "#e3efe1" : C.tagBg,
+                  borderColor: item.ready ? "#bdd2ba" : C.tagBorder,
+                }}
+              >
+                <T size={11} w="600" color={item.ready ? "#365c39" : C.muted}>
+                  {item.status}
+                </T>
+              </View>
+              <ChevronRight size={16} color={C.muted} />
+            </View>
+          </Btn>
+        ))}
+      </View>
+    </View>
+  );
+}
 export function ConfigForm({
   s,
   type,

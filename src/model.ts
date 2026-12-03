@@ -202,6 +202,58 @@ export function sanitizeSyncSettings(s: Settings): Settings {
   }
   return cleaned;
 }
+export type ServiceId = "sync" | "barcode" | "configAI";
+export function hasAIConfig(
+  s: Pick<Settings, "aiKey" | "model" | "aiUrl">,
+): boolean {
+  return Boolean(
+    s.aiKey?.trim() && s.model?.trim() && s.aiUrl?.trim().startsWith("https://"),
+  );
+}
+export function getServiceSummary(s: Settings) {
+  const syncReady = hasSyncConfig(s);
+  const barcodeReady = hasDomesticBarcodeConfig(s);
+  const aiReady = hasAIConfig(s);
+  const parts: string[] = [];
+  if (syncReady) parts.push(s.autoSync ? "自动同步" : "手动同步");
+  if (barcodeReady) {
+    parts.push(s.barcodeProvider === "mxnzp" ? "国内条码库" : "自定义条码库");
+  }
+  if (aiReady) parts.push("AI 识别");
+  const configuredCount =
+    Number(syncReady) + Number(barcodeReady) + Number(aiReady);
+  return {
+    sync: {
+      ready: syncReady,
+      status: syncReady
+        ? `${s.syncType} · ${s.autoSync ? "自动" : "手动"}`
+        : "未开启",
+      detail: syncReady
+        ? `${s.syncType} · ${s.autoSync ? "已开启自动同步" : "手动同步"}${s.lastSync ? " · " + s.lastSync : ""}`
+        : "WebDAV 或 Cloudflare R2",
+    },
+    barcode: {
+      ready: barcodeReady,
+      status: barcodeReady
+        ? s.barcodeProvider === "mxnzp"
+          ? "MXNZP"
+          : "自定义"
+        : "开源库",
+      detail: barcodeReady
+        ? barcodeProviderLabel[s.barcodeProvider]
+        : "开源商品库（免配置）· 可配国内 69 码",
+    },
+    ai: {
+      ready: aiReady,
+      status: aiReady ? "已配置" : "未配置",
+      detail: aiReady ? s.model.trim() : "配置视觉模型与密钥",
+    },
+    configuredCount,
+    summary: configuredCount
+      ? "已配置 " + parts.join(" · ")
+      : "同步、条码库与 AI 识别 · 默认基础模式",
+  };
+}
 export const rooms = ["厨房", "卫生间", "客厅", "卧室", "储藏室", "玄关"];
 export const MAX_TAG_LENGTH = 16;
 export const MAX_ITEM_TAGS = 8;

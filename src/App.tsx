@@ -83,10 +83,12 @@ import {
   sameTags,
   applyTagOps,
   type TagOp,
+  type ServiceId,
   hasSyncConfig,
   sanitizeSyncSettings,
   hasDomesticBarcodeConfig,
   sanitizeBarcodeSettings,
+  hasAIConfig,
   sanitizeUpdateSettings,
   validateList,
   merge,
@@ -99,6 +101,7 @@ import {
   ConfigForm,
   SpaceConfig,
   TagConfig,
+  ServiceConfig,
   BarcodeConfig,
   UpdateModal,
 } from "./Settings";
@@ -134,6 +137,7 @@ type Modal =
   | "days"
   | "spaces"
   | "tags"
+  | "services"
   | "barcode"
   | "update"
   | null;
@@ -155,6 +159,7 @@ const labels = {
   days: "到期提醒时间",
   spaces: "空间与位置",
   tags: "标签管理",
+  services: "云端与识别服务",
   barcode: "商品条码库",
   update: "应用更新",
 };
@@ -627,6 +632,7 @@ export default function App({
     [aiErr, aiError] = useState(""),
     [returnAI, backAI] = useState(false),
     [returnScan, backScan] = useState(false),
+    [returnServices, backServices] = useState(false),
     [availableUpdate, setAvailableUpdate] = useState<ReleaseInfo | null>(null),
     [shownModal, setShownModal] = useState<Modal>(null),
     [modalKbInset, setModalKbInset] = useState(0),
@@ -648,6 +654,7 @@ export default function App({
     scanSession = useRef(0),
     scanBusyRef = useRef(false),
     closeRef = useRef<() => void>(() => {}),
+    modalBackRef = useRef<(() => void) | null>(null),
     goRef = useRef<
       (t: Tab, opts?: { keepFilter?: boolean; focusSearch?: boolean }) => void
     >(() => {});
@@ -973,6 +980,9 @@ export default function App({
     setScanBusy(false);
     void cancelActiveDownload();
     if (Platform.OS !== "web") Keyboard.dismiss();
+    backAI(false);
+    backScan(false);
+    backServices(false);
     setModalKbInset(0);
     setModal(null);
     busy(false);
@@ -1054,7 +1064,37 @@ export default function App({
     tabRef.current = next;
     tabTo(next);
   }, []);
+  let modalBack: (() => void) | undefined;
+  let modalBackLabel = "";
+  if (
+    (shownModal === "sync" ||
+      shownModal === "configAI" ||
+      shownModal === "barcode") &&
+    returnServices
+  ) {
+    modalBack = () => {
+      if (Platform.OS !== "web") Keyboard.dismiss();
+      backServices(false);
+      setModal("services");
+    };
+    modalBackLabel = "返回云端与识别服务";
+  } else if (shownModal === "configAI" && returnAI) {
+    modalBack = () => {
+      if (Platform.OS !== "web") Keyboard.dismiss();
+      backAI(false);
+      setModal("ai");
+    };
+    modalBackLabel = "返回 AI 识物";
+  } else if (shownModal === "barcode" && returnScan) {
+    modalBack = () => {
+      if (Platform.OS !== "web") Keyboard.dismiss();
+      backScan(false);
+      setModal("scan");
+    };
+    modalBackLabel = "返回扫描条形码";
+  }
   closeRef.current = close;
+  modalBackRef.current = modalBack || null;
   goRef.current = go;
   const resetAlertsSwipe = () => {
     Animated.spring(alertsX, {
@@ -1125,7 +1165,8 @@ export default function App({
   useEffect(() => {
     const back = () => {
       if (modal) {
-        close();
+        if (modalBackRef.current) modalBackRef.current();
+        else close();
         return true;
       }
       if (purchaseStep) {
@@ -1390,9 +1431,10 @@ export default function App({
     }
   }
   const openConfig = useCallback(
-    (m: "configAI" | "sync" | "days" | "spaces" | "tags" | "barcode" | "update") => {
+    (m: "days" | "spaces" | "tags" | "services" | "update") => {
       backAI(false);
       backScan(false);
+      backServices(false);
       setModal(m);
     },
     [],
@@ -1440,9 +1482,16 @@ export default function App({
     );
   }
 
-  const aiConfigured = Boolean(
-    s.aiKey?.trim() && s.model?.trim() && s.aiUrl?.startsWith("https://"),
-  );
+  const aiConfigured = hasAIConfig(s);
+  const finishServiceEdit = () => {
+    if (returnServices) {
+      if (Platform.OS !== "web") Keyboard.dismiss();
+      backServices(false);
+      setModal("services");
+    } else {
+      close();
+    }
+  };
 
   return (
     <View style={frameStyle}>
@@ -1791,6 +1840,8 @@ export default function App({
                       scanSession.current++;
                       scanBusyRef.current = false;
                       setScanBusy(false);
+                      backAI(false);
+                      backServices(false);
                       backScan(true);
                       setModal("barcode");
                     }
@@ -1867,11 +1918,21 @@ export default function App({
                 }}
               />
               <View
-                style={[between, { paddingHorizontal: 20, paddingVertical: 13 }]}
+                style={[
+                  between,
+                  { paddingHorizontal: 20, paddingVertical: 13, gap: 10 },
+                ]}
               >
-                <T size={22} w="800">
-                  {labels[shownModal]}
-                </T>
+                <View style={[row, { gap: 10, flex: 1, minWidth: 0 }]}>
+                  {modalBack && (
+                    <Circle label={modalBackLabel} size={31} onPress={modalBack}>
+                      <ArrowLeft size={16} color={C.ink} />
+                    </Circle>
+                  )}
+                  <T size={22} w="800" lines={1} style={{ flex: 1, minWidth: 0 }}>
+                    {labels[shownModal]}
+                  </T>
+                </View>
                 <Circle label="关闭" size={31} onPress={close}>
                   <X size={16} />
                 </Circle>
@@ -1982,12 +2043,25 @@ export default function App({
                     <Primary
                       label="配置 AI 识别服务"
                       onPress={() => {
+                        backScan(false);
+                        backServices(false);
                         backAI(true);
                         setModal("configAI");
                       }}
                     />
                   )}
                 </View>
+              )}
+              {shownModal === "services" && (
+                <ServiceConfig
+                  s={s}
+                  onSelect={(target: ServiceId) => {
+                    backAI(false);
+                    backScan(false);
+                    backServices(true);
+                    setModal(target);
+                  }}
+                />
               )}
               {(shownModal === "sync" || shownModal === "configAI") && (
                 <ConfigForm
@@ -1997,7 +2071,7 @@ export default function App({
                     if (shownModal === "sync") {
                       const cleaned = sanitizeSyncSettings(v);
                       setS(cleaned);
-                      close();
+                      finishServiceEdit();
                       if (!hasSyncConfig(cleaned)) {
                         message("已清空远端同步配置");
                       } else {
@@ -2013,8 +2087,12 @@ export default function App({
                       return;
                     }
                     setS(v);
-                    if (returnAI) setModal("ai");
-                    else close();
+                    if (returnAI) {
+                      backAI(false);
+                      setModal("ai");
+                    } else {
+                      finishServiceEdit();
+                    }
                     message("配置已保存");
                   }}
                   onSync={async (v) => {
@@ -2025,7 +2103,7 @@ export default function App({
                       ...cleaned,
                       lastSync: new Date().toLocaleString("zh-CN"),
                     });
-                    close();
+                    finishServiceEdit();
                     message("同步完成，已合并两端物品");
                   }}
                 />
@@ -2135,7 +2213,7 @@ export default function App({
                       backScan(false);
                       setModal("scan");
                     } else {
-                      close();
+                      finishServiceEdit();
                     }
                     message("条码库配置已保存");
                   }}
