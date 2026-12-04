@@ -2,7 +2,7 @@
   "expo": {
     "name": "屋簿",
     "slug": "wubu",
-    "version": "1.9.1",
+    "version": "1.9.2",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "ios": {

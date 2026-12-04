@@ -89,6 +89,10 @@ const fieldErrors = {
   expiry: "请输入有效日期，例如 2027-06-30",
 };
 
+function normalizeExpiryInput(value: string) {
+  return value.normalize("NFKC").replace(/[\u2010-\u2015\u2212]/g, "-").trim();
+}
+
 function ItemPhotoThumbnail({
   item,
   size,
@@ -592,6 +596,7 @@ export function Editor({
   const onNoteFocus = useKeyboardInputFocus(noteInputRef);
   const suggestAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => suggestAbortRef.current?.abort(), []);
+  const expiry = normalizeExpiryInput(v.expiry);
   const change = (k: keyof Item, val: string) => {
     if (k === "room" || k === "place") {
       set((a) => ({ ...a, [k]: val, zoneId: "", zoneName: "" }));
@@ -599,6 +604,14 @@ export function Editor({
       set((a) => ({ ...a, [k]: val }));
     }
   };
+
+  function changeExpiry(value: string) {
+    change("expiry", value);
+    if (error === "expiry") {
+      const date = normalizeExpiryInput(value);
+      if (!date || validDate(date)) setError(null);
+    }
+  }
 
   const currentTags = getItemTags(v);
   const candidateTags = normalizeTags([...currentTags, ...availableTags]);
@@ -705,7 +718,7 @@ export function Editor({
       setShowLocation(true);
       return setError("room");
     }
-    if (v.expiry && !validDate(v.expiry)) {
+    if (expiry && !validDate(expiry)) {
       setShowMore(true);
       return setError("expiry");
     }
@@ -726,6 +739,7 @@ export function Editor({
       unit: v.unit.trim() || "件",
       quantity: Number(amount),
       min: Number(minimum),
+      expiry,
       tags: getItemTags(v),
       note: getItemNote(v),
       updated: Date.now(),
@@ -1139,7 +1153,7 @@ export function Editor({
             label="到期日（选填）"
             placeholder="YYYY-MM-DD"
             value={v.expiry}
-            onChange={(s) => change("expiry", s)}
+            onChange={changeExpiry}
           />
           <Circle
             label="打开日期选择"
@@ -1155,11 +1169,10 @@ export function Editor({
         {error === "expiry" && <T color={C.red}>{fieldErrors.expiry}</T>}
         {showDatePicker && (
           <DatePicker
-            value={v.expiry}
+            value={expiry}
             onClose={() => setShowDatePicker(false)}
             onSelect={(date) => {
-              change("expiry", date);
-              if (error === "expiry") setError(null);
+              changeExpiry(date);
               setShowDatePicker(false);
             }}
           />
