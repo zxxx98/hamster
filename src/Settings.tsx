@@ -27,6 +27,7 @@ import {
   FolderUp,
   AlertTriangle,
   ExternalLink,
+  LayoutGrid,
 } from "lucide-react-native";
 import {
   C,
@@ -49,6 +50,7 @@ import {
   Settings,
   SpaceRecord,
   TagOp,
+  UnitRenameOp,
   applyTagOps,
   getServiceSummary,
   normalizeTag,
@@ -56,6 +58,7 @@ import {
   sanitizeBarcodeSettings,
   sanitizeUpdateSettings,
 } from "./model";
+import { UnitLayoutRecord, unitKey } from "./unitLayout";
 import { getLocalAssetsSummary } from "./assets";
 import {
   ImportMode,
@@ -79,6 +82,7 @@ import { fetchReleaseChanges, parseReleaseNotes } from "./updaterCore";
 type Props = {
   s: Settings;
   spacePlaces: Record<string, string[]>;
+  unitLayoutCount?: number;
   open: (
     f: "days" | "spaces" | "tags" | "services" | "backup" | "update",
   ) => void;
@@ -171,6 +175,7 @@ function SettingsGroup({
 export const SettingsPage = memo(function SettingsPage({
   s,
   spacePlaces,
+  unitLayoutCount = 0,
   open,
   toggle,
   count,
@@ -179,12 +184,16 @@ export const SettingsPage = memo(function SettingsPage({
   availableUpdate,
 }: Props) {
   const spaceNames = Object.keys(spacePlaces);
+  const unitTotal = Object.values(spacePlaces).reduce(
+    (sum, list) => sum + list.length,
+    0,
+  );
   const services = getServiceSummary(s);
   const dailyRows: SettingsRow[] = [
     {
       icon: MapPin,
-      label: "空间与位置",
-      sub: `${spaceNames.length} 个空间 · ${Object.values(spacePlaces).reduce((sum, list) => sum + list.length, 0)} 个常用位置`,
+      label: "空间与单元",
+      sub: `${spaceNames.length} 个空间 · ${unitTotal} 个单元${unitLayoutCount > 0 ? ` · ${unitLayoutCount} 个区域图` : ""}`,
       fn: () => open("spaces"),
     },
     {
@@ -399,13 +408,22 @@ export function AIConfig({
 export function SpaceConfig({
   spacePlaces,
   itemCounts,
+  unitLayouts,
+  onEditUnitLayout,
   onSave,
 }: {
   spacePlaces: Record<string, string[]>;
   itemCounts: Record<string, number>;
+  unitLayouts: UnitLayoutRecord[];
+  onEditUnitLayout?: (
+    room: string,
+    unitName: string,
+    openTemplates?: boolean,
+  ) => void;
   onSave: (
     next: Record<string, string[]>,
     renames: [string, string][],
+    unitRenames: UnitRenameOp[],
   ) => void;
 }) {
   const [draft, setDraft] = useState<Record<string, string[]>>(() =>
@@ -419,8 +437,36 @@ export function SpaceConfig({
   const [newPlace, setNewPlace] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
+  const [renamingUnit, setRenamingUnit] = useState<string | null>(null);
+  const [unitRenameVal, setUnitRenameVal] = useState("");
   const [renames, setRenames] = useState<[string, string][]>([]);
+  const [unitRenames, setUnitRenames] = useState<UnitRenameOp[]>([]);
   const [error, setError] = useState("");
+
+  const layoutKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of unitLayouts) {
+      if (!l.deleted) set.add(unitKey(l.room, l.name));
+    }
+    return set;
+  }, [unitLayouts]);
+
+  function resolveOriginalRoom(currentRoom: string): string {
+    let cur = currentRoom;
+    for (let i = renames.length - 1; i >= 0; i--) {
+      if (renames[i][1] === cur) cur = renames[i][0];
+    }
+    return cur;
+  }
+
+  function resolveOriginalUnit(currentRoom: string, currentUnit: string): string {
+    let cur = currentUnit;
+    for (let i = unitRenames.length - 1; i >= 0; i--) {
+      const op = unitRenames[i];
+      if (op.room === currentRoom && op.to === cur) cur = op.from;
+    }
+    return cur;
+  }
 
   function addSpace() {
     const name = newSpace.trim();
@@ -431,6 +477,7 @@ export function SpaceConfig({
     setActive(name);
     setNewSpace("");
     setRenaming(false);
+    setRenamingUnit(null);
   }
 
   function removeSpace(name: string) {
@@ -443,6 +490,7 @@ export function SpaceConfig({
     setDraft(next);
     setActive(Object.keys(next)[0] || "");
     setRenaming(false);
+    setRenamingUnit(null);
   }
 
   function confirmRename() {
@@ -461,6 +509,9 @@ export function SpaceConfig({
     }
     setDraft(rebuilt);
     setRenames((prev) => [...prev, [active, nextName]]);
+    setUnitRenames((prev) =>
+      prev.map((u) => (u.room === active ? { ...u, room: nextName } : u)),
+    );
     setActive(nextName);
     setRenaming(false);
   }
@@ -468,12 +519,37 @@ export function SpaceConfig({
   function addPlace() {
     if (!active) return;
     const place = newPlace.trim();
-    if (!place) return setError("请输入详细位置名称");
+    if (!place) return setError("请输入收纳单元名称");
     const list = draft[active] || [];
-    if (list.includes(place)) return setError("该位置已存在于当前空间");
+    if (list.includes(place)) return setError("该单元已存在于当前空间");
     setError("");
     setDraft((prev) => ({ ...prev, [active]: [...(prev[active] || []), place] }));
     setNewPlace("");
+  }
+
+  function confirmUnitRename() {
+    if (!active || !renamingUnit) return;
+    const nextUnit = unitRenameVal.trim();
+    if (!nextUnit) return setError("请输入新的单元名称");
+    if (nextUnit === renamingUnit) {
+      setRenamingUnit(null);
+      setError("");
+      return;
+    }
+    const list = draft[active] || [];
+    if (list.includes(nextUnit)) return setError("单元「" + nextUnit + "」已存在");
+    setError("");
+    setDraft((prev) => ({
+      ...prev,
+      [active]: (prev[active] || []).map((p) =>
+        p === renamingUnit ? nextUnit : p,
+      ),
+    }));
+    setUnitRenames((prev) => [
+      ...prev,
+      { room: active, from: renamingUnit, to: nextUnit },
+    ]);
+    setRenamingUnit(null);
   }
 
   function removePlace(place: string) {
@@ -483,14 +559,16 @@ export function SpaceConfig({
       ...prev,
       [active]: (prev[active] || []).filter((p) => p !== place),
     }));
+    if (renamingUnit === place) setRenamingUnit(null);
   }
 
   const activePlaces = draft[active] || [];
+  const origActiveRoom = resolveOriginalRoom(active);
 
   return (
     <View style={{ gap: 15 }}>
       <T style={ss.hint}>
-        配置收纳空间及每个空间下的常用详细位置，添加或编辑物品时可直接点选。
+        配置收纳空间及每个空间下的收纳单元，可为衣柜、书柜、洞洞板等设置内部区域图。
       </T>
       <View style={{ gap: 8 }}>
         <T size={13} w="700">
@@ -505,6 +583,7 @@ export function SpaceConfig({
               onPress={() => {
                 setActive(k);
                 setRenaming(false);
+                setRenamingUnit(null);
                 setError("");
               }}
             />
@@ -624,48 +703,150 @@ export function SpaceConfig({
 
           <View style={{ gap: 8 }}>
             <T size={13} w="700">
-              「{active}」的详细位置
+              「{active}」的收纳单元
             </T>
             {activePlaces.length ? (
-              <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-                {activePlaces.map((p) => (
-                  <View
-                    key={p}
-                    style={{
-                      ...box,
-                      borderRadius: 18,
-                      borderColor: "#d1d3c7",
-                      backgroundColor: C.paper,
-                      paddingLeft: 12,
-                      paddingRight: 8,
-                      paddingVertical: 6,
-                      ...row,
-                      gap: 6,
-                    }}
-                  >
-                    <T size={13}>{p}</T>
-                    <Btn
-                      label={"删除位置 " + p}
-                      onPress={() => removePlace(p)}
-                      style={{ padding: 2 }}
+              <View style={{ gap: 7 }}>
+                {activePlaces.map((p) => {
+                  const origUnit = resolveOriginalUnit(active, p);
+                  const hasLayout = layoutKeys.has(
+                    unitKey(origActiveRoom, origUnit),
+                  );
+                  const canOpenLayout =
+                    Boolean(onEditUnitLayout) &&
+                    renames.length === 0 &&
+                    unitRenames.length === 0 &&
+                    (spacePlaces[active] || []).includes(p);
+                  return (
+                    <View
+                      key={p}
+                      style={{
+                        ...box,
+                        borderRadius: 12,
+                        borderColor: "#d1d3c7",
+                        backgroundColor: C.paper,
+                        paddingHorizontal: 11,
+                        paddingVertical: 8,
+                        ...between,
+                        gap: 8,
+                      }}
                     >
-                      <X size={13} color={C.muted} />
-                    </Btn>
-                  </View>
-                ))}
+                      <View
+                        style={[
+                          row,
+                          { gap: 6, flex: 1, minWidth: 0 },
+                        ]}
+                      >
+                        <T size={13} w="700" lines={1} style={{ flexShrink: 1 }}>
+                          {p}
+                        </T>
+                        {hasLayout && (
+                          <View
+                            style={{
+                              borderRadius: 8,
+                              backgroundColor: "#fff2bf",
+                              borderWidth: 1,
+                              borderColor: "#d6c57a",
+                              paddingHorizontal: 6,
+                              paddingVertical: 2,
+                            }}
+                          >
+                            <T size={10} w="700">
+                              已设区域图
+                            </T>
+                          </View>
+                        )}
+                      </View>
+                      <View style={[row, { gap: 6, flexShrink: 0 }]}>
+                        {canOpenLayout && (
+                          <Btn
+                            label={(hasLayout ? "编辑" : "设置") + p + "区域图"}
+                            onPress={() =>
+                              onEditUnitLayout?.(
+                                origActiveRoom,
+                                origUnit,
+                                !hasLayout,
+                              )
+                            }
+                            style={{
+                              borderRadius: 10,
+                              borderWidth: 1,
+                              borderColor: "#c8cabd",
+                              backgroundColor: C.white,
+                              paddingHorizontal: 8,
+                              paddingVertical: 4,
+                              ...row,
+                              gap: 3,
+                            }}
+                          >
+                            <LayoutGrid size={11} color={C.ink} />
+                            <T size={11} w="600">
+                              {hasLayout ? "编布局" : "设布局"}
+                            </T>
+                          </Btn>
+                        )}
+                        <Btn
+                          label={"重命名单元 " + p}
+                          onPress={() => {
+                            setRenamingUnit(p);
+                            setUnitRenameVal(p);
+                            setError("");
+                          }}
+                          style={{ padding: 4 }}
+                        >
+                          <Pencil size={13} color={C.muted} />
+                        </Btn>
+                        <Btn
+                          label={"删除单元 " + p}
+                          onPress={() => removePlace(p)}
+                          style={{ padding: 4 }}
+                        >
+                          <X size={14} color={C.muted} />
+                        </Btn>
+                      </View>
+                    </View>
+                  );
+                })}
               </View>
             ) : (
               <T size={12} color={C.muted}>
-                暂无常用位置，可在下方添加
+                暂无收纳单元，可在下方添加
               </T>
             )}
           </View>
 
+          {renamingUnit && (
+            <View style={[row, { gap: 8, alignItems: "flex-end" }]}>
+              <Field
+                flex
+                label={`重命名「${renamingUnit}」`}
+                value={unitRenameVal}
+                onChange={setUnitRenameVal}
+                onSubmit={confirmUnitRename}
+              />
+              <Btn
+                label="确定重命名单元"
+                onPress={confirmUnitRename}
+                style={{
+                  ...box,
+                  minHeight: 44,
+                  paddingHorizontal: 14,
+                  backgroundColor: C.yellow,
+                  justifyContent: "center",
+                }}
+              >
+                <T size={13} w="700">
+                  确定
+                </T>
+              </Btn>
+            </View>
+          )}
+
           <View style={[row, { gap: 8, alignItems: "flex-end" }]}>
             <Field
               flex
-              label={"添加「" + active + "」的详细位置"}
-              placeholder="例如 冷冻抽屉、顶层架"
+              label={"添加「" + active + "」的收纳单元"}
+              placeholder="例如 衣柜、书桌洞洞板、冷冻抽屉"
               value={newPlace}
               onChange={(t) => {
                 setNewPlace(t);
@@ -673,7 +854,7 @@ export function SpaceConfig({
               }}
             />
             <Btn
-              label="添加详细位置"
+              label="添加收纳单元"
               onPress={addPlace}
               style={{
                 ...box,
@@ -697,7 +878,10 @@ export function SpaceConfig({
           {error}
         </T>
       )}
-      <Primary label="保存空间配置" onPress={() => onSave(draft, renames)} />
+      <Primary
+        label="保存空间配置"
+        onPress={() => onSave(draft, renames, unitRenames)}
+      />
     </View>
   );
 }
@@ -1544,6 +1728,7 @@ export type ImportResultStats = {
   updatedItems: number;
   keptItems: number;
   removedItems: number;
+  stagedItems: number;
   restoredAssets: number;
   skippedAssets: number;
 };
@@ -1552,12 +1737,15 @@ type DataTransferModalProps = {
   items: Item[];
   spaces: SpaceRecord[];
   presetTags: PresetTagRecord[];
+  unitLayouts?: UnitLayoutRecord[];
   onExportZip: () => Promise<{ itemCount: number; assetCount: number }>;
   onSaveZipToFolder: () => Promise<{ canceled: boolean; savedName: string }>;
   onImportBackup: (
     backup: ParsedBackup,
     mode: ImportMode,
+    layoutConfirmation?: string,
   ) => Promise<ImportResultStats>;
+  onOpenPendingPlacement: () => void;
   onNotice: (msg: string) => void;
 };
 
@@ -1567,9 +1755,11 @@ export function DataTransferModal({
   items,
   spaces,
   presetTags,
+  unitLayouts,
   onExportZip,
   onSaveZipToFolder,
   onImportBackup,
+  onOpenPendingPlacement,
   onNotice,
 }: DataTransferModalProps) {
   const [assetSummary, setAssetSummary] = useState<{
@@ -1583,6 +1773,7 @@ export function DataTransferModal({
     backup: ParsedBackup;
   } | null>(null);
   const [importMode, setImportMode] = useState<ImportMode>("merge");
+  const [stagedItems, setStagedItems] = useState(0);
   const aliveRef = useRef(true);
 
   useEffect(() => {
@@ -1597,6 +1788,10 @@ export function DataTransferModal({
   const livePresetTags = useMemo(
     () => presetTags.filter((t) => !t.deleted),
     [presetTags],
+  );
+  const liveLayouts = useMemo(
+    () => (unitLayouts || []).filter((l) => !l.deleted),
+    [unitLayouts],
   );
 
   useEffect(() => {
@@ -1626,13 +1821,20 @@ export function DataTransferModal({
               items: liveItems,
               spaces: liveSpaces,
               presetTags: livePresetTags,
+              unitLayouts: liveLayouts,
             },
             pendingImport.backup,
             importMode,
           )
         : null,
-    [pendingImport, liveItems, liveSpaces, livePresetTags, importMode],
+    [pendingImport, liveItems, liveSpaces, livePresetTags, liveLayouts, importMode],
   );
+  const hasLayoutConflicts = Boolean(importPlan?.layoutConfirmation);
+  const mergeLabel = hasLayoutConflicts
+    ? importPlan?.stagedItems
+      ? "采用备份布局并暂存物品"
+      : "采用备份布局"
+    : "确认合并导入";
 
   async function handleExportZip() {
     if (busyAction) return;
@@ -1690,19 +1892,26 @@ export function DataTransferModal({
   }
 
   async function handleConfirmImport() {
-    if (busyAction || !pendingImport) return;
+    if (busyAction || !pendingImport || !importPlan) return;
     setError("");
     setBusyAction("import");
-    const activeMode = importMode;
+    const activeMode = importPlan.mode;
     try {
-      const stats = await onImportBackup(pendingImport.backup, activeMode);
+      const stats = await onImportBackup(
+        pendingImport.backup,
+        activeMode,
+        importPlan.layoutConfirmation,
+      );
       if (!aliveRef.current) return;
       setPendingImport(null);
+      setStagedItems(stats.stagedItems);
       const skippedNote =
         stats.skippedAssets > 0
-          ? `（${stats.skippedAssets} 张图片校验跳过）`
+          ? `（${stats.skippedAssets} 张图片未能恢复）`
           : "";
-      if (activeMode === "merge") {
+      if (stats.stagedItems > 0) {
+        onNotice(`导入完成，${stats.stagedItems} 种物品待归位${skippedNote}`);
+      } else if (activeMode === "merge") {
         onNotice(
           `导入完成：新增 ${stats.addedItems} 种，更新 ${stats.updatedItems} 种物品${skippedNote}`,
         );
@@ -1740,6 +1949,7 @@ export function DataTransferModal({
         <T size={12} color={C.muted}>
           {liveItems.length} 种物品 · {liveSpaces.length} 个空间 ·{" "}
           {livePresetTags.length} 个标签
+          {liveLayouts.length > 0 ? ` · ${liveLayouts.length} 个单元布局` : ""}
           {assetSummary && assetSummary.count > 0
             ? ` · ${assetSummary.count} 张图片（${formatBytes(assetSummary.totalBytes)}）`
             : ""}
@@ -1751,7 +1961,7 @@ export function DataTransferModal({
           导出数据
         </T>
         <T style={ss.hint}>
-          打包导出为 .zip 压缩包，包含全部物品、收纳空间、常用标签及本地图片文件（images/ 目录）。不含 AI 与条码库密钥，可放心保存或发给家人。
+          打包导出为 .zip 压缩包，包含全部物品、收纳空间、单元布局、常用标签及本地图片文件（images/ 目录）。不含 AI 与条码库密钥，可放心保存或发给家人。
         </T>
         {assetSummary === null ? (
           <T size={12} color={C.muted}>
@@ -1805,6 +2015,18 @@ export function DataTransferModal({
         <T style={ss.hint}>
           选择屋簿导出的 .zip 备份压缩包，预览确认后再写入本机（自动还原图片）。
         </T>
+        {stagedItems > 0 && !pendingImport && (
+          <View style={{ gap: 8 }}>
+            <T size={13} color={C.muted}>
+              本次导入有 {stagedItems} 种物品已暂存，原位置可在归位时查看。
+            </T>
+            <Primary
+              label="查看待归位物品"
+              onPress={onOpenPendingPlacement}
+              disabled={Boolean(busyAction)}
+            />
+          </View>
+        )}
 
         {!pendingImport || !importPlan ? (
           <Btn
@@ -1873,6 +2095,9 @@ export function DataTransferModal({
               <T size={12} color={C.muted}>
                 包含 {importPlan.totalBackupItems} 种物品 ·{" "}
                 {importPlan.spaceCount} 个空间 · {importPlan.tagCount} 个标签
+                {importPlan.layoutCount > 0
+                  ? ` · ${importPlan.layoutCount} 个布局`
+                  : ""}
                 {importPlan.assetCount > 0
                   ? ` · ${importPlan.assetCount} 张图片`
                   : ""}
@@ -1889,24 +2114,48 @@ export function DataTransferModal({
               </View>
             )}
 
-            <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-              <Chip
-                title="合并导入（推荐）"
-                active={importMode === "merge"}
-                onPress={() => {
-                  if (!busyAction) setImportMode("merge");
-                }}
-              />
-              <Chip
-                title="覆盖恢复"
-                active={importMode === "replace"}
-                onPress={() => {
-                  if (!busyAction) setImportMode("replace");
-                }}
-              />
-            </View>
+            {hasLayoutConflicts ? (
+              <View style={{
+                ...box,
+                borderColor: "#d6c57a",
+                backgroundColor: "#fff4ca",
+                padding: 10,
+                gap: 6,
+              }}>
+                <T size={14} w="800">同名单元的布局有冲突</T>
+                {importPlan.layoutConflicts.map((conflict) => (
+                  <T key={unitKey(conflict.room, conflict.unit)} size={12}>
+                    {conflict.room} / {conflict.unit}
+                    {conflict.stagedItems ? ` · ${conflict.stagedItems} 种待归位` : ""}
+                  </T>
+                ))}
+                <T size={12} color={C.muted} style={{ lineHeight: 19 }}>
+                  {importPlan.stagedItems > 0
+                    ? `将采用这些单元的备份布局。${importPlan.stagedItems} 种物品会移入「待归位」，并保留原位置。`
+                    : "将采用这些单元的备份布局，单元内的物品已有有效位置。"}
+                  其他数据按合并方式导入。
+                </T>
+              </View>
+            ) : (
+              <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+                <Chip
+                  title="合并导入（推荐）"
+                  active={importMode === "merge"}
+                  onPress={() => {
+                    if (!busyAction) setImportMode("merge");
+                  }}
+                />
+                <Chip
+                  title="覆盖恢复"
+                  active={importMode === "replace"}
+                  onPress={() => {
+                    if (!busyAction) setImportMode("replace");
+                  }}
+                />
+              </View>
+            )}
 
-            {importMode === "merge" ? (
+            {importPlan.mode === "merge" ? (
               <T size={12} color={C.muted} style={{ lineHeight: 19 }}>
                 保留现有数据，同 ID 物品按较新的更新时间合并，空间位置与常用标签自动去重合并。预计新增{" "}
                 {importPlan.addedItems} 种、更新 {importPlan.updatedItems}{" "}
@@ -1936,9 +2185,9 @@ export function DataTransferModal({
               </View>
             )}
 
-            {importMode === "merge" ? (
+            {importPlan.mode === "merge" ? (
               <Primary
-                label={busyAction === "import" ? "正在导入…" : "确认合并导入"}
+                label={busyAction === "import" ? "正在导入…" : mergeLabel}
                 disabled={Boolean(busyAction)}
                 onPress={() => void handleConfirmImport()}
               />

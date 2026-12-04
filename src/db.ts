@@ -5,15 +5,26 @@ import {
   PresetTagRecord,
   SpaceRecord,
   TagOp,
+  UnitRenameOp,
   applyTagOps,
   defaultPresetTags,
   defaultSpacePlaces,
   getItemNote,
   getItemTags,
   normalizePlaces,
+  normalizeOriginalLocation,
   normalizeTags,
   sameTags,
 } from "./model";
+import {
+  UnitLayoutRecord,
+  collectZoneMap,
+  resolveMergedZoneId,
+  sanitizeUnitLayoutRecord,
+  sanitizeUnitLayoutSpec,
+  unitKey,
+} from "./unitLayout";
+import { planBackupLayoutMerge } from "./backupLayoutMerge";
 
 export type SqlBindValue = string | number | null;
 export type SqlQueryRunner = {
@@ -33,6 +44,9 @@ CREATE TABLE IF NOT EXISTS items (
   name TEXT NOT NULL,
   room TEXT NOT NULL,
   place TEXT NOT NULL DEFAULT '',
+  zone_id TEXT NOT NULL DEFAULT '',
+  zone_name TEXT NOT NULL DEFAULT '',
+  pending_location_json TEXT NOT NULL DEFAULT '',
   quantity INTEGER NOT NULL DEFAULT 1,
   unit TEXT NOT NULL DEFAULT '件',
   min INTEGER NOT NULL DEFAULT 0,
@@ -88,6 +102,24 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS idx_assets_pending
   ON assets(uploaded) WHERE uploaded = 0;
 
+CREATE TABLE IF NOT EXISTS unit_layouts (
+  id TEXT PRIMARY KEY NOT NULL,
+  room TEXT NOT NULL,
+  name TEXT NOT NULL,
+  aspect_w INTEGER NOT NULL DEFAULT 3,
+  aspect_h INTEGER NOT NULL DEFAULT 4,
+  width_cm INTEGER,
+  height_cm INTEGER,
+  template_id TEXT NOT NULL DEFAULT '',
+  layout_json TEXT NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  server_seq INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_unit_layouts_room_name
+  ON unit_layouts(room, name) WHERE deleted = 0;
+
 CREATE TABLE IF NOT EXISTS sync_meta (
   key TEXT PRIMARY KEY NOT NULL,
   value TEXT NOT NULL
@@ -99,6 +131,9 @@ type RawItemRow = {
   name: string;
   room: string;
   place: string;
+  zone_id?: string;
+  zone_name?: string;
+  pending_location_json?: string;
   quantity: number;
   unit: string;
   min: number;
@@ -144,6 +179,22 @@ type RawAssetRow = {
   created_at: number;
 };
 
+type RawUnitLayoutRow = {
+  id: string;
+  room: string;
+  name: string;
+  aspect_w: number;
+  aspect_h: number;
+  width_cm: number | null;
+  height_cm: number | null;
+  template_id: string;
+  layout_json: string;
+  deleted: number;
+  updated_at: number;
+  server_seq: number;
+  dirty: number;
+};
+
 function parseJsonArray(raw: string): unknown[] {
   try {
     const parsed = JSON.parse(raw);
@@ -154,11 +205,22 @@ function parseJsonArray(raw: string): unknown[] {
 }
 
 function rowToItem(r: RawItemRow): Item {
+  let pendingLocation: Item["pendingLocation"];
+  if (r.pending_location_json) {
+    try {
+      pendingLocation = normalizeOriginalLocation(JSON.parse(r.pending_location_json));
+    } catch {
+      pendingLocation = undefined;
+    }
+  }
   return {
     id: r.id,
     name: r.name,
     room: r.room,
     place: r.place,
+    zoneId: r.zone_id || "",
+    zoneName: r.zone_name || "",
+    pendingLocation,
     quantity: r.quantity,
     unit: r.unit,
     min: r.min,
@@ -211,6 +273,30 @@ function rowToAsset(r: RawAssetRow): AssetRecord {
   };
 }
 
+function rowToUnitLayout(r: RawUnitLayoutRow): UnitLayoutRecord | null {
+  let parsedLayout: unknown = null;
+  try {
+    parsedLayout = JSON.parse(r.layout_json);
+  } catch {
+    return null;
+  }
+  return sanitizeUnitLayoutRecord({
+    id: r.id,
+    room: r.room,
+    name: r.name,
+    aspectW: r.aspect_w,
+    aspectH: r.aspect_h,
+    widthCm: r.width_cm ?? undefined,
+    heightCm: r.height_cm ?? undefined,
+    templateId: r.template_id || undefined,
+    layout: parsedLayout,
+    updated: r.updated_at,
+    deleted: Boolean(r.deleted),
+    serverSeq: r.server_seq,
+    dirty: Boolean(r.dirty),
+  });
+}
+
 function samePlaces(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
@@ -222,14 +308,17 @@ async function writeItemRow(
 ): Promise<void> {
   await db.runAsync(
     `INSERT INTO items (
-      id, name, room, place, quantity, unit, min, expiry, kind,
+      id, name, room, place, zone_id, zone_name, pending_location_json, quantity, unit, min, expiry, kind,
       tags_json, note, icon, image_asset_id, image_url, barcode,
       deleted, updated_at, server_seq, dirty
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       room = excluded.room,
       place = excluded.place,
+      zone_id = excluded.zone_id,
+      zone_name = excluded.zone_name,
+      pending_location_json = excluded.pending_location_json,
       quantity = excluded.quantity,
       unit = excluded.unit,
       min = excluded.min,
@@ -250,6 +339,9 @@ async function writeItemRow(
       item.name,
       item.room,
       item.place,
+      item.zoneId || "",
+      item.zoneName || "",
+      item.pendingLocation ? JSON.stringify(item.pendingLocation) : "",
       item.quantity,
       item.unit,
       item.min,
@@ -323,6 +415,47 @@ async function writePresetTagRow(
   );
 }
 
+async function writeUnitLayoutRow(
+  db: SqlQueryRunner,
+  record: UnitLayoutRecord,
+  dirty: boolean,
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO unit_layouts (
+      id, room, name, aspect_w, aspect_h, width_cm, height_cm,
+      template_id, layout_json, deleted, updated_at, server_seq, dirty
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      room = excluded.room,
+      name = excluded.name,
+      aspect_w = excluded.aspect_w,
+      aspect_h = excluded.aspect_h,
+      width_cm = excluded.width_cm,
+      height_cm = excluded.height_cm,
+      template_id = excluded.template_id,
+      layout_json = excluded.layout_json,
+      deleted = excluded.deleted,
+      updated_at = excluded.updated_at,
+      server_seq = MAX(unit_layouts.server_seq, excluded.server_seq),
+      dirty = excluded.dirty`,
+    [
+      record.id,
+      record.room,
+      record.name,
+      record.aspectW,
+      record.aspectH,
+      record.widthCm ?? null,
+      record.heightCm ?? null,
+      record.templateId || "",
+      JSON.stringify(record.layout),
+      record.deleted ? 1 : 0,
+      record.updated,
+      record.serverSeq ?? 0,
+      dirty ? 1 : 0,
+    ],
+  );
+}
+
 async function fetchAllItems(db: SqlQueryRunner): Promise<Item[]> {
   const rows = await db.getAllAsync<RawItemRow>(
     "SELECT * FROM items ORDER BY updated_at DESC",
@@ -351,12 +484,46 @@ async function fetchAllAssets(db: SqlQueryRunner): Promise<AssetRecord[]> {
   return rows.map(rowToAsset);
 }
 
+async function fetchAllUnitLayouts(
+  db: SqlQueryRunner,
+): Promise<UnitLayoutRecord[]> {
+  const rows = await db.getAllAsync<RawUnitLayoutRow>(
+    "SELECT * FROM unit_layouts ORDER BY updated_at DESC, id ASC",
+  );
+  return rows
+    .map(rowToUnitLayout)
+    .filter((x): x is UnitLayoutRecord => x !== null);
+}
+
+async function ensureColumnsMigrated(adapter: SqliteAdapter): Promise<void> {
+  const cols = await adapter.getAllAsync<{ name: string }>(
+    "PRAGMA table_info(items)",
+  );
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has("zone_id")) {
+    await adapter.execAsync(
+      "ALTER TABLE items ADD COLUMN zone_id TEXT NOT NULL DEFAULT '';",
+    );
+  }
+  if (!colNames.has("zone_name")) {
+    await adapter.execAsync(
+      "ALTER TABLE items ADD COLUMN zone_name TEXT NOT NULL DEFAULT '';",
+    );
+  }
+  if (!colNames.has("pending_location_json")) {
+    await adapter.execAsync(
+      "ALTER TABLE items ADD COLUMN pending_location_json TEXT NOT NULL DEFAULT '';",
+    );
+  }
+}
+
 export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
   let adapterPromise: Promise<SqliteAdapter> | null = null;
 
   async function init(): Promise<SqliteAdapter> {
     const adapter = await openAdapter();
     await adapter.execAsync(schemaSql);
+    await ensureColumnsMigrated(adapter);
     const initialized = await adapter.getFirstAsync<{ value: string }>(
       "SELECT value FROM sync_meta WHERE key = ?",
       ["initialized"],
@@ -430,15 +597,17 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
       spaces: SpaceRecord[];
       presetTags: PresetTagRecord[];
       assets: AssetRecord[];
+      unitLayouts: UnitLayoutRecord[];
     }> {
       const db = await getDb();
-      const [items, spaces, presetTags, assets] = await Promise.all([
+      const [items, spaces, presetTags, assets, unitLayouts] = await Promise.all([
         fetchAllItems(db),
         fetchAllSpaces(db),
         fetchAllPresetTags(db),
         fetchAllAssets(db),
+        fetchAllUnitLayouts(db),
       ]);
-      return { items, spaces, presetTags, assets };
+      return { items, spaces, presetTags, assets, unitLayouts };
     },
 
     async upsertItem(item: Item): Promise<void> {
@@ -449,10 +618,15 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
     async saveSpacesWithRenames(
       nextSpacePlaces: Record<string, string[]>,
       renames: [string, string][],
+      unitRenames: UnitRenameOp[] = [],
       now = Date.now(),
-    ): Promise<{ items: Item[]; spaces: SpaceRecord[] }> {
+    ): Promise<{
+      items: Item[];
+      spaces: SpaceRecord[];
+      unitLayouts: UnitLayoutRecord[];
+    }> {
       const db = await getDb();
-      const cleaned: Record<string, string[]> = {};
+      const cleaned: Record<string, string[]> = Object.create(null);
       for (const [rawName, rawPlaces] of Object.entries(nextSpacePlaces)) {
         const name = rawName.trim();
         if (!name) continue;
@@ -465,24 +639,83 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
         }
         return cur;
       };
+      const resolveUnit = (resolvedRoom: string, place: string) => {
+        let cur = place;
+        for (const op of unitRenames) {
+          if (op.room === resolvedRoom && cur === op.from) cur = op.to;
+        }
+        return cur;
+      };
 
       await db.withTransactionAsync(async (tx) => {
-        if (renames.length) {
+        const existingSpaces = new Map(
+          (await fetchAllSpaces(tx)).map((s) => [s.name, s]),
+        );
+        const removedUnits = new Set<string>();
+        for (const space of existingSpaces.values()) {
+          if (space.deleted) continue;
+          const nextRoom = resolveRoom(space.name);
+          for (const place of space.places) {
+            const nextPlace = resolveUnit(nextRoom, place);
+            if (!cleaned[nextRoom]?.includes(nextPlace)) {
+              removedUnits.add(unitKey(nextRoom, nextPlace));
+            }
+          }
+        }
+
+        if (renames.length || unitRenames.length || removedUnits.size) {
           const liveItems = (await fetchAllItems(tx)).filter((i) => !i.deleted);
+          const unitsWithItems = new Set<string>();
           for (const it of liveItems) {
+            if (it.pendingLocation) continue;
             const nextRoom = resolveRoom(it.room);
-            if (nextRoom !== it.room) {
+            const nextPlace = resolveUnit(nextRoom, it.place);
+            unitsWithItems.add(unitKey(nextRoom, nextPlace));
+            if (nextRoom !== it.room || nextPlace !== it.place) {
               await writeItemRow(
                 tx,
-                { ...it, room: nextRoom, updated: now, dirty: true },
+                {
+                  ...it,
+                  room: nextRoom,
+                  place: nextPlace,
+                  updated: now,
+                  dirty: true,
+                },
+                true,
+              );
+            }
+          }
+
+          const liveLayouts = (await fetchAllUnitLayouts(tx)).filter(
+            (l) => !l.deleted,
+          );
+          const occupiedKeys = new Set<string>();
+          for (const l of liveLayouts) {
+            const nextRoom = resolveRoom(l.room);
+            const nextName = resolveUnit(nextRoom, l.name);
+            const key = unitKey(nextRoom, nextName);
+            const changed = nextRoom !== l.room || nextName !== l.name;
+            if (
+              occupiedKeys.has(key) ||
+              (removedUnits.has(key) && !unitsWithItems.has(key))
+            ) {
+              await writeUnitLayoutRow(
+                tx,
+                { ...l, deleted: true, updated: now },
+                true,
+              );
+              continue;
+            }
+            occupiedKeys.add(key);
+            if (changed) {
+              await writeUnitLayoutRow(
+                tx,
+                { ...l, room: nextRoom, name: nextName, updated: now },
                 true,
               );
             }
           }
         }
-        const existingSpaces = new Map(
-          (await fetchAllSpaces(tx)).map((s) => [s.name, s]),
-        );
         const nextEntries = Object.entries(cleaned);
         for (let i = 0; i < nextEntries.length; i++) {
           const [name, places] = nextEntries[i];
@@ -520,11 +753,330 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
         }
       });
 
-      const [items, spaces] = await Promise.all([
+      const [items, spaces, unitLayouts] = await Promise.all([
         fetchAllItems(db),
         fetchAllSpaces(db),
+        fetchAllUnitLayouts(db),
       ]);
-      return { items, spaces };
+      return { items, spaces, unitLayouts };
+    },
+
+    async addUnitToSpace(
+      room: string,
+      unitName: string,
+      now = Date.now(),
+    ): Promise<{
+      items: Item[];
+      spaces: SpaceRecord[];
+      unitLayouts: UnitLayoutRecord[];
+    }> {
+      const db = await getDb();
+      const cleanRoom = room.trim();
+      const cleanUnit = unitName.trim();
+      if (cleanRoom && cleanUnit) {
+        await db.withTransactionAsync(async (tx) => {
+          const allSpaces = await fetchAllSpaces(tx);
+          const existing = allSpaces.find((s) => s.name === cleanRoom);
+          if (existing) {
+            const nextPlaces = normalizePlaces([...existing.places, cleanUnit]);
+            if (existing.deleted || !samePlaces(existing.places, nextPlaces)) {
+              await writeSpaceRow(
+                tx,
+                {
+                  ...existing,
+                  places: nextPlaces,
+                  deleted: false,
+                  updated: now,
+                },
+                true,
+              );
+            }
+          } else {
+            const maxOrder = allSpaces
+              .filter((s) => !s.deleted)
+              .reduce((max, s) => Math.max(max, s.sortOrder), -1);
+            await writeSpaceRow(
+              tx,
+              {
+                name: cleanRoom,
+                places: [cleanUnit],
+                sortOrder: maxOrder + 1,
+                deleted: false,
+                updated: now,
+                serverSeq: 0,
+              },
+              true,
+            );
+          }
+        });
+      }
+      const [items, spaces, unitLayouts] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllSpaces(db),
+        fetchAllUnitLayouts(db),
+      ]);
+      return { items, spaces, unitLayouts };
+    },
+
+    async renameUnitInSpace(
+      room: string,
+      fromName: string,
+      toName: string,
+      now = Date.now(),
+    ): Promise<{
+      items: Item[];
+      spaces: SpaceRecord[];
+      unitLayouts: UnitLayoutRecord[];
+    }> {
+      const db = await getDb();
+      const cleanRoom = room.trim();
+      const cleanFrom = fromName.trim();
+      const cleanTo = toName.trim();
+      if (cleanRoom && cleanFrom && cleanTo && cleanFrom !== cleanTo) {
+        await db.withTransactionAsync(async (tx) => {
+          const allSpaces = await fetchAllSpaces(tx);
+          const existing = allSpaces.find((s) => s.name === cleanRoom);
+          if (existing && !existing.deleted) {
+            const replaced = existing.places.map((p) =>
+              p === cleanFrom ? cleanTo : p,
+            );
+            if (!replaced.includes(cleanTo)) replaced.push(cleanTo);
+            const nextPlaces = normalizePlaces(replaced);
+            if (!samePlaces(existing.places, nextPlaces)) {
+              await writeSpaceRow(
+                tx,
+                { ...existing, places: nextPlaces, updated: now },
+                true,
+              );
+            }
+          } else {
+            const maxOrder = allSpaces
+              .filter((s) => !s.deleted)
+              .reduce((max, s) => Math.max(max, s.sortOrder), -1);
+            await writeSpaceRow(
+              tx,
+              {
+                name: cleanRoom,
+                places: [cleanTo],
+                sortOrder: existing ? existing.sortOrder : maxOrder + 1,
+                deleted: false,
+                updated: now,
+                serverSeq: existing?.serverSeq ?? 0,
+              },
+              true,
+            );
+          }
+
+          const liveItems = (await fetchAllItems(tx)).filter((i) => !i.deleted);
+          for (const it of liveItems) {
+            if (it.room === cleanRoom && it.place === cleanFrom) {
+              await writeItemRow(
+                tx,
+                { ...it, place: cleanTo, updated: now, dirty: true },
+                true,
+              );
+            }
+          }
+
+          const liveLayouts = (await fetchAllUnitLayouts(tx)).filter(
+            (l) => !l.deleted,
+          );
+          const existingTarget = liveLayouts.find(
+            (l) => l.room === cleanRoom && l.name === cleanTo,
+          );
+          for (const l of liveLayouts) {
+            if (l.room === cleanRoom && l.name === cleanFrom) {
+              if (existingTarget && existingTarget.id !== l.id) {
+                await writeUnitLayoutRow(
+                  tx,
+                  { ...existingTarget, deleted: true, updated: now },
+                  true,
+                );
+              }
+              await writeUnitLayoutRow(
+                tx,
+                { ...l, name: cleanTo, updated: now },
+                true,
+              );
+            }
+          }
+        });
+      }
+      const [items, spaces, unitLayouts] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllSpaces(db),
+        fetchAllUnitLayouts(db),
+      ]);
+      return { items, spaces, unitLayouts };
+    },
+
+    async saveUnitLayout(
+      record: UnitLayoutRecord,
+      mergeMap: Record<string, string> = {},
+      now = Date.now(),
+    ): Promise<{
+      items: Item[];
+      spaces: SpaceRecord[];
+      unitLayouts: UnitLayoutRecord[];
+    }> {
+      const db = await getDb();
+      const cleanRoom = record.room.trim();
+      const cleanName = record.name.trim();
+      const cleanLayout = sanitizeUnitLayoutSpec(record.layout);
+      if (!cleanRoom || !cleanName || !cleanLayout) {
+        throw Error("单元布局数据无效");
+      }
+
+      const normalizedRecord: UnitLayoutRecord = {
+        ...record,
+        room: cleanRoom,
+        name: cleanName,
+        layout: cleanLayout,
+        updated: now,
+        deleted: false,
+        dirty: true,
+      };
+
+      await db.withTransactionAsync(async (tx) => {
+        const allSpaces = await fetchAllSpaces(tx);
+        const existingSpace = allSpaces.find((s) => s.name === cleanRoom);
+        if (existingSpace) {
+          const nextPlaces = normalizePlaces([...existingSpace.places, cleanName]);
+          if (
+            existingSpace.deleted ||
+            !samePlaces(existingSpace.places, nextPlaces)
+          ) {
+            await writeSpaceRow(
+              tx,
+              {
+                ...existingSpace,
+                places: nextPlaces,
+                deleted: false,
+                updated: now,
+              },
+              true,
+            );
+          }
+        } else {
+          const maxOrder = allSpaces
+            .filter((s) => !s.deleted)
+            .reduce((max, s) => Math.max(max, s.sortOrder), -1);
+          await writeSpaceRow(
+            tx,
+            {
+              name: cleanRoom,
+              places: [cleanName],
+              sortOrder: maxOrder + 1,
+              deleted: false,
+              updated: now,
+              serverSeq: 0,
+            },
+            true,
+          );
+        }
+
+        const allLayouts = await fetchAllUnitLayouts(tx);
+        for (const prev of allLayouts) {
+          if (
+            !prev.deleted &&
+            prev.id !== normalizedRecord.id &&
+            prev.room === cleanRoom &&
+            prev.name === cleanName
+          ) {
+            await writeUnitLayoutRow(
+              tx,
+              { ...prev, deleted: true, updated: now },
+              true,
+            );
+          }
+        }
+
+        await writeUnitLayoutRow(tx, normalizedRecord, true);
+
+        const zoneMap = collectZoneMap(cleanLayout);
+        const liveItems = (await fetchAllItems(tx)).filter((i) => !i.deleted);
+        for (const it of liveItems) {
+          if (it.room !== cleanRoom || it.place !== cleanName) continue;
+          const curId = (it.zoneId || "").trim();
+          if (!curId) {
+            if (it.zoneName) {
+              await writeItemRow(
+                tx,
+                { ...it, zoneId: "", zoneName: "", updated: now, dirty: true },
+                true,
+              );
+            }
+            continue;
+          }
+          const resolvedId = resolveMergedZoneId(curId, mergeMap);
+          const nextZoneName = zoneMap.get(resolvedId);
+          if (nextZoneName) {
+            if (resolvedId !== curId || (it.zoneName || "") !== nextZoneName) {
+              await writeItemRow(
+                tx,
+                {
+                  ...it,
+                  zoneId: resolvedId,
+                  zoneName: nextZoneName,
+                  updated: now,
+                  dirty: true,
+                },
+                true,
+              );
+            }
+          } else {
+            await writeItemRow(
+              tx,
+              { ...it, zoneId: "", zoneName: "", updated: now, dirty: true },
+              true,
+            );
+          }
+        }
+      });
+
+      const [items, spaces, unitLayouts] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllSpaces(db),
+        fetchAllUnitLayouts(db),
+      ]);
+      return { items, spaces, unitLayouts };
+    },
+
+    async deleteUnitLayout(
+      layoutId: string,
+      now = Date.now(),
+    ): Promise<{ items: Item[]; unitLayouts: UnitLayoutRecord[] }> {
+      const db = await getDb();
+      await db.withTransactionAsync(async (tx) => {
+        const allLayouts = await fetchAllUnitLayouts(tx);
+        const target = allLayouts.find((l) => l.id === layoutId);
+        if (!target || target.deleted) return;
+        await writeUnitLayoutRow(
+          tx,
+          { ...target, deleted: true, updated: now },
+          true,
+        );
+        const liveItems = (await fetchAllItems(tx)).filter((i) => !i.deleted);
+        for (const it of liveItems) {
+          if (
+            it.room === target.room &&
+            it.place === target.name &&
+            (it.zoneId || it.zoneName)
+          ) {
+            await writeItemRow(
+              tx,
+              { ...it, zoneId: "", zoneName: "", updated: now, dirty: true },
+              true,
+            );
+          }
+        }
+      });
+
+      const [items, unitLayouts] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllUnitLayouts(db),
+      ]);
+      return { items, unitLayouts };
     },
 
     async savePresetTagsWithOps(
@@ -596,18 +1148,22 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
         items: Item[];
         spaces: SpaceRecord[];
         presetTags: PresetTagRecord[];
+        unitLayouts?: UnitLayoutRecord[];
       },
       mode: "merge" | "replace",
       now = Date.now(),
+      layoutConfirmation?: string,
     ): Promise<{
       items: Item[];
       spaces: SpaceRecord[];
       presetTags: PresetTagRecord[];
+      unitLayouts: UnitLayoutRecord[];
       stats: {
         addedItems: number;
         updatedItems: number;
         keptItems: number;
         removedItems: number;
+        stagedItems: number;
       };
     }> {
       const db = await getDb();
@@ -615,13 +1171,29 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
       let updatedItems = 0;
       let keptItems = 0;
       let removedItems = 0;
+      let stagedItems = 0;
+      const incomingLayouts = backup.unitLayouts || [];
 
       await db.withTransactionAsync(async (tx) => {
-        const [allItems, allSpaces, allTags] = await Promise.all([
+        const [allItems, allSpaces, allTags, allLayouts] = await Promise.all([
           fetchAllItems(tx),
           fetchAllSpaces(tx),
           fetchAllPresetTags(tx),
+          fetchAllUnitLayouts(tx),
         ]);
+
+        const layoutMerge = planBackupLayoutMerge(
+          allLayouts,
+          incomingLayouts,
+          allItems,
+          backup.items,
+        );
+        if (
+          layoutConfirmation !== layoutMerge.confirmation ||
+          (mode === "replace" && layoutMerge.confirmation)
+        ) {
+          throw Error("请在导入预览中确认采用备份布局并暂存物品");
+        }
 
         const liveItemMap = new Map(
           allItems.filter((i) => !i.deleted).map((i) => [i.id, i]),
@@ -735,7 +1307,12 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
             }));
           } else {
             const derivedRooms = [
-              ...new Set(backup.items.map((i) => i.room.trim()).filter(Boolean)),
+              ...new Set(
+                backup.items
+                  .filter((i) => !i.pendingLocation)
+                  .map((i) => i.room.trim())
+                  .filter(Boolean),
+              ),
             ];
             if (derivedRooms.length > 0) {
               effectiveSpaces = derivedRooms.map((name) => ({
@@ -824,18 +1401,68 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
             );
           }
         }
+
+        if (mode === "merge") {
+          for (const { layout, replaced } of layoutMerge.writes) {
+            if (replaced) {
+              await writeUnitLayoutRow(
+                tx,
+                { ...replaced, deleted: true, updated: now },
+                true,
+              );
+            }
+            await writeUnitLayoutRow(tx, layout, true);
+          }
+          for (const [id, placement] of layoutMerge.placements) {
+            const item = liveItemMap.get(id);
+            if (!item) continue;
+            await writeItemRow(
+              tx,
+              { ...item, ...placement, updated: Math.max(now, item.updated), dirty: true },
+              true,
+            );
+          }
+          stagedItems = layoutMerge.stagedItems;
+        } else {
+          const layoutById = new Map(allLayouts.map((l) => [l.id, l]));
+          const incomingIds = new Set(incomingLayouts.map((l) => l.id));
+          for (const prev of allLayouts) {
+            if (!prev.deleted && !incomingIds.has(prev.id)) {
+              await writeUnitLayoutRow(
+                tx,
+                { ...prev, deleted: true, updated: now },
+                true,
+              );
+            }
+          }
+          for (const bl of incomingLayouts) {
+            const cur = layoutById.get(bl.id);
+            await writeUnitLayoutRow(
+              tx,
+              {
+                ...bl,
+                deleted: false,
+                serverSeq: cur?.serverSeq ?? 0,
+                dirty: true,
+              },
+              true,
+            );
+          }
+        }
       });
 
-      const [items, spaces, presetTags] = await Promise.all([
+      const [items, spaces, presetTags, unitLayouts] = await Promise.all([
         fetchAllItems(db),
         fetchAllSpaces(db),
         fetchAllPresetTags(db),
+        fetchAllUnitLayouts(db),
       ]);
       return {
         items,
         spaces,
         presetTags,
-        stats: { addedItems, updatedItems, keptItems, removedItems },
+        unitLayouts,
+        stats: { addedItems, updatedItems, keptItems, removedItems, stagedItems },
       };
     },
 
@@ -933,6 +1560,10 @@ const defaultRepo = createDbRepo(openExpoAdapter);
 export const loadAllData = defaultRepo.loadAllData;
 export const upsertItem = defaultRepo.upsertItem;
 export const saveSpacesWithRenames = defaultRepo.saveSpacesWithRenames;
+export const addUnitToSpace = defaultRepo.addUnitToSpace;
+export const renameUnitInSpace = defaultRepo.renameUnitInSpace;
+export const saveUnitLayout = defaultRepo.saveUnitLayout;
+export const deleteUnitLayout = defaultRepo.deleteUnitLayout;
 export const savePresetTagsWithOps = defaultRepo.savePresetTagsWithOps;
 export const importBackupData = defaultRepo.importBackupData;
 export const upsertAsset = defaultRepo.upsertAsset;

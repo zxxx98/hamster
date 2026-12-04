@@ -22,12 +22,12 @@ import {
 } from "./backupCore";
 import { importBackupData, loadAllData, upsertAsset } from "./db";
 import {
-  AssetRecord,
   Item,
   PresetTagRecord,
   SpaceRecord,
   isValidAssetId,
 } from "./model";
+import { UnitLayoutRecord } from "./unitLayout";
 import { CURRENT_VERSION } from "./updaterCore";
 
 export {
@@ -50,7 +50,7 @@ export async function prepareBackupZip(): Promise<{
   assetCount: number;
   byteSize: number;
 }> {
-  const { items, spaces, presetTags } = await loadAllData();
+  const { items, spaces, presetTags, unitLayouts } = await loadAllData();
   const assetIds = [
     ...new Set(
       items
@@ -69,6 +69,7 @@ export async function prepareBackupZip(): Promise<{
     items,
     spaces,
     presetTags,
+    unitLayouts,
     assetFiles,
     appVersion: CURRENT_VERSION,
   });
@@ -186,20 +187,35 @@ export async function pickAndParseBackupFile(): Promise<
 export async function applyBackupImport(
   backup: ParsedBackup,
   mode: ImportMode,
+  layoutConfirmation?: string,
 ): Promise<{
   items: Item[];
   spaces: SpaceRecord[];
   presetTags: PresetTagRecord[];
+  unitLayouts: UnitLayoutRecord[];
   stats: {
     addedItems: number;
     updatedItems: number;
     keptItems: number;
     removedItems: number;
+    stagedItems: number;
     restoredAssets: number;
     skippedAssets: number;
   };
 }> {
-  const restored: AssetRecord[] = [];
+  const dbRes = await importBackupData(
+    {
+      items: backup.items,
+      spaces: backup.spaces,
+      presetTags: backup.presetTags,
+      unitLayouts: backup.unitLayouts,
+    },
+    mode,
+    undefined,
+    layoutConfirmation,
+  );
+
+  let restoredAssets = 0;
   let skippedAssets = 0;
   for (const [assetId, entry] of Object.entries(backup.assets)) {
     try {
@@ -208,33 +224,22 @@ export async function applyBackupImport(
         entry.bytes,
         entry.mime,
       );
-      restored.push(rec);
+      await upsertAsset(rec);
+      notifyAssetReady(rec.assetId);
+      restoredAssets++;
     } catch {
       skippedAssets++;
     }
-  }
-
-  const dbRes = await importBackupData(
-    {
-      items: backup.items,
-      spaces: backup.spaces,
-      presetTags: backup.presetTags,
-    },
-    mode,
-  );
-
-  for (const rec of restored) {
-    await upsertAsset(rec);
-    notifyAssetReady(rec.assetId);
   }
 
   return {
     items: dbRes.items,
     spaces: dbRes.spaces,
     presetTags: dbRes.presetTags,
+    unitLayouts: dbRes.unitLayouts,
     stats: {
       ...dbRes.stats,
-      restoredAssets: restored.length,
+      restoredAssets,
       skippedAssets,
     },
   };

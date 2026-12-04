@@ -62,7 +62,10 @@ export function expandQueryTerms(rawQuery: string): string[][] {
 }
 
 export function matchesItemQuery(
-  item: Pick<Item, "name" | "room" | "place" | "barcode" | "tags" | "note">,
+  item: Pick<
+    Item,
+    "name" | "room" | "place" | "zoneName" | "pendingLocation" | "barcode" | "tags" | "note"
+  >,
   rawQuery: string,
 ): { matched: boolean; noteHit: boolean } {
   const termGroups = expandQueryTerms(rawQuery);
@@ -71,6 +74,10 @@ export function matchesItemQuery(
     item.name,
     item.room,
     item.place,
+    item.zoneName || "",
+    item.pendingLocation?.room || "",
+    item.pendingLocation?.place || "",
+    item.pendingLocation?.zoneName || "",
     item.barcode,
     ...getItemTags(item),
   ].map((s) => s.toLowerCase());

@@ -64,6 +64,7 @@ import {
 import Home, { Action, ItemList, QuickActions } from "./Home";
 import {
   Item,
+  PENDING_PLACEMENT_ROOM,
   SpaceRecord,
   PresetTagRecord,
   newItem,
@@ -80,6 +81,7 @@ import {
   getItemTags,
   type TagOp,
   type ServiceId,
+  type UnitRenameOp,
   hasDomesticBarcodeConfig,
   sanitizeBarcodeSettings,
   sanitizeSettings,
@@ -87,6 +89,9 @@ import {
   sanitizeUpdateSettings,
   validDate,
 } from "./model";
+import { UnitLayoutRecord, UnitLayoutSpec, unitKey } from "./unitLayout";
+import { PendingPlacementView, RoomUnitsView, UnitDetailView } from "./SpaceExplorer";
+import { UnitCanvasEditor } from "./UnitCanvasEditor";
 import { Detail, Editor } from "./Editor";
 import { PurchaseList, type PurchaseStep } from "./PurchaseList";
 import {
@@ -117,11 +122,15 @@ import {
   upsertItem,
   saveSpacesWithRenames,
   savePresetTagsWithOps,
+  addUnitToSpace,
+  renameUnitInSpace,
+  saveUnitLayout,
+  deleteUnitLayout,
 } from "./db";
 import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
 import { identify, suggestItemNote } from "./sync";
 import { matchesItemQuery, noteSnippet, quickSymptoms } from "./search";
-import { lookupBarcode } from "./barcode";
+import { findBarcodeStock, lookupBarcode } from "./barcode";
 import {
   ReleaseInfo,
   cancelActiveDownload,
@@ -162,7 +171,7 @@ const labels = {
   detail: "物品详情",
   configAI: "AI 识别服务",
   days: "到期提醒时间",
-  spaces: "空间与位置",
+  spaces: "空间与单元",
   tags: "标签管理",
   services: "云端与识别服务",
   barcode: "商品条码库",
@@ -211,7 +220,7 @@ const ItemsTab = memo(function ItemsTab({
     const hints: Record<string, string> = {};
     const hasQuery = Boolean(query.trim());
     for (const i of items) {
-      if (room !== "全部" && i.room !== room) continue;
+      if (room !== "全部" && (i.room !== room || i.pendingLocation)) continue;
       const tags = getItemTags(i);
       if (tag !== "全部" && !tags.includes(tag)) continue;
       const { matched, noteHit } = matchesItemQuery(i, query);
@@ -376,6 +385,8 @@ const SpacesTab = memo(function SpacesTab({
   usedTags,
   tagStats,
   onOpenRoom,
+  pendingCount,
+  onOpenPendingPlacement,
   onOpenTag,
   onManageTags,
   scrollRef,
@@ -388,6 +399,8 @@ const SpacesTab = memo(function SpacesTab({
   usedTags: string[];
   tagStats: Map<string, { count: number; qty: number }>;
   onOpenRoom: (r: string) => void;
+  pendingCount: number;
+  onOpenPendingPlacement: () => void;
   onOpenTag: (t: string) => void;
   onManageTags: () => void;
   scrollRef: RefObject<ScrollView | null>;
@@ -456,6 +469,23 @@ const SpacesTab = memo(function SpacesTab({
           })}
         </View>
       </View>
+      {pendingCount > 0 && (
+        <Btn
+          label="查看待归位物品"
+          onPress={onOpenPendingPlacement}
+          style={[
+            box,
+            between,
+            { backgroundColor: C.yellow, padding: 14, marginBottom: 12, minHeight: 44 },
+          ]}
+        >
+          <View style={[row, { gap: 8 }]}>
+            <Archive size={19} color={C.ink} />
+            <T size={15} w="800">{pendingCount} 种物品待归位</T>
+          </View>
+          <ChevronRight size={16} color={C.ink} />
+        </Btn>
+      )}
       {mode === "rooms" ? (
         <View style={{ gap: 12 }}>
           {Array.from(
@@ -585,6 +615,7 @@ export default function App({
   const [items, setItems] = useState<Item[]>([]),
     [spaces, setSpaces] = useState<SpaceRecord[]>([]),
     [presetTags, setPresetTags] = useState<PresetTagRecord[]>([]),
+    [unitLayouts, setUnitLayouts] = useState<UnitLayoutRecord[]>([]),
     [s, setS] = useState<Settings>(defaults),
     [ready, setReady] = useState(false),
     [initError, setInitError] = useState(""),
@@ -595,7 +626,29 @@ export default function App({
     [purchaseStep, setPurchaseStep] = useState<PurchaseStep | null>(null),
     [modal, setModal] = useState<Modal>(null),
     [draft, setDraft] = useState<Item>(() => newItem()),
+    [savingPlacementId, setSavingPlacementId] = useState(""),
     [selected, select] = useState(""),
+    [spaceDrill, setSpaceDrill] = useState<{
+      room: string;
+      unit?: string;
+      zoneId?: string;
+      pending?: true;
+    } | null>(null),
+    [canvasTarget, setCanvasTarget] = useState<{
+      room: string;
+      unit: string;
+      openTemplates?: boolean;
+      onLayoutChanged?: (
+        layout: UnitLayoutSpec | null,
+        mergeMap?: Record<string, string>,
+      ) => void;
+    } | null>(null),
+    [entryPreset, setEntryPreset] = useState<{
+      room: string;
+      place: string;
+      zoneId: string;
+      zoneName: string;
+    } | null>(null),
     [query, setQuery] = useState(""),
     [room, setRoom] = useState("全部"),
     [tag, setTag] = useState("全部"),
@@ -643,20 +696,28 @@ export default function App({
     sheetDragY = useRef(new Animated.Value(0)).current,
     toastAnim = useRef(new Animated.Value(0)).current;
   const itemsRef = useRef(items),
+    draftRef = useRef(draft),
     settingsRef = useRef(s),
     tabRef = useRef(tab),
     mainTabRef = useRef<MainTab>("home"),
     shownAlertsRef = useRef(shownAlerts),
     purchaseStepRef = useRef(purchaseStep),
     modalRef = useRef(modal),
+    spaceDrillRef = useRef(spaceDrill),
+    canvasTargetRef = useRef(canvasTarget),
+    entryPresetRef = useRef(entryPreset),
     noticeRef = useRef(notice),
     frameRef = useRef(frame);
   itemsRef.current = items;
+  draftRef.current = draft;
   settingsRef.current = s;
   tabRef.current = tab;
   shownAlertsRef.current = shownAlerts;
   purchaseStepRef.current = purchaseStep;
   modalRef.current = modal;
+  spaceDrillRef.current = spaceDrill;
+  canvasTargetRef.current = canvasTarget;
+  entryPresetRef.current = entryPreset;
   noticeRef.current = notice;
   frameRef.current = frame;
   const [timeTick, setTimeTick] = useState(() => localDate() + ":" + dayPeriod());
@@ -710,6 +771,7 @@ export default function App({
           setItems(dbData.items);
           setSpaces(dbData.spaces);
           setPresetTags(dbData.presetTags);
+          setUnitLayouts(dbData.unitLayouts);
           if (settings) {
             try {
               setS(sanitizeSettings(JSON.parse(settings)));
@@ -869,6 +931,7 @@ export default function App({
     backServices(false);
     setModalKbInset(0);
     setModal(null);
+    setEntryPreset(null);
     aiError("");
   }, []);
   const scrollTop = useCallback((t: MainTab, animated = false) => {
@@ -885,6 +948,9 @@ export default function App({
       if (recognizingRef.current) return;
       close();
       setPurchaseStep(null);
+      if (t !== "alerts") {
+        setSpaceDrill(null);
+      }
       if (searchFocusTimerRef.current) {
         clearTimeout(searchFocusTimerRef.current);
         searchFocusTimerRef.current = null;
@@ -1050,6 +1116,11 @@ export default function App({
   }, []);
   useEffect(() => {
     const back = () => {
+      if (canvasTargetRef.current) {
+        Keyboard.dismiss();
+        setCanvasTarget(null);
+        return true;
+      }
       if (modal) {
         if (recognizingRef.current) return true;
         if (modalBackRef.current) modalBackRef.current();
@@ -1058,6 +1129,15 @@ export default function App({
       }
       if (purchaseStep) {
         backPurchase();
+        return true;
+      }
+      if (tab === "spaces" && spaceDrillRef.current) {
+        const cur = spaceDrillRef.current;
+        if (cur.unit !== undefined) {
+          setSpaceDrill({ room: cur.room });
+        } else {
+          setSpaceDrill(null);
+        }
         return true;
       }
       if (tab === "alerts") {
@@ -1089,6 +1169,22 @@ export default function App({
       [liveItems, s.days],
     ),
     low = useMemo(() => liveItems.filter(needsStock), [liveItems]);
+  const liveLayouts = useMemo(
+    () => unitLayouts.filter((l) => !l.deleted),
+    [unitLayouts],
+  );
+  const pendingPlacementItems = useMemo(
+    () => liveItems.filter((item) => item.pendingLocation),
+    [liveItems],
+  );
+  const placedItems = useMemo(
+    () => liveItems.filter((item) => !item.pendingLocation),
+    [liveItems],
+  );
+  const layoutByUnitKey = useMemo(
+    () => new Map(liveLayouts.map((l) => [unitKey(l.room, l.name), l])),
+    [liveLayouts],
+  );
   const spacePlaces = useMemo(() => spacesToMap(spaces), [spaces]);
   const configuredRooms = useMemo(
     () => Object.keys(spacePlaces),
@@ -1096,16 +1192,22 @@ export default function App({
   );
   const defaultRoom = configuredRooms[0] || "厨房";
   const allRooms = useMemo(
-    () => [...new Set([...configuredRooms, ...liveItems.map((i) => i.room)])],
-    [configuredRooms, liveItems],
+    () => [
+      ...new Set([
+        ...configuredRooms,
+        ...liveLayouts.map((l) => l.room),
+        ...placedItems.map((i) => i.room),
+      ]),
+    ],
+    [configuredRooms, liveLayouts, placedItems],
   );
   const roomCounts = useMemo(
     () =>
-      liveItems.reduce<Record<string, number>>((acc, item) => {
+      placedItems.reduce<Record<string, number>>((acc, item) => {
         acc[item.room] = (acc[item.room] || 0) + 1;
         return acc;
       }, {}),
-    [liveItems],
+    [placedItems],
   );
   const tagStats = useMemo(() => {
     const map = new Map<string, { count: number; qty: number }>();
@@ -1163,10 +1265,23 @@ export default function App({
     select(item.id);
     setModal("detail");
   }, []);
+  const editItem = useCallback((item: Item) => {
+    if (recognizingRef.current) return;
+    const origin = item.pendingLocation;
+    setDraft(
+      origin
+        ? { ...item, room: origin.room, place: origin.place, zoneId: "", zoneName: "" }
+        : item,
+    );
+    setModal("edit");
+  }, []);
   function action(type: Action) {
     if (recognizingRef.current) return;
+    const preset = entryPresetRef.current;
     if (type === "edit") {
-      setDraft(newItem(defaultRoom));
+      setDraft(
+        preset ? newItem(preset.room, preset) : newItem(defaultRoom),
+      );
       setModal("edit");
     } else if (type === "scan") {
       scanSession.current++;
@@ -1189,16 +1304,39 @@ export default function App({
       return;
     }
     if (scanBusyRef.current || modalRef.current !== "scan") return;
-    const found = itemsRef.current.find((x) => !x.deleted && x.barcode === code);
-    if (found) {
-      detail(found);
+    const preset = entryPresetRef.current;
+    const { existing, elsewhere } = findBarcodeStock(
+      itemsRef.current,
+      code,
+      preset,
+    );
+    if (existing) {
+      detail(existing);
       message("已找到此商品，可直接增加库存");
+      return;
+    }
+    const baseDraft = preset
+      ? newItem(preset.room, preset)
+      : newItem(defaultRoom);
+    if (elsewhere) {
+      setDraft({
+        ...baseDraft,
+        barcode: code,
+        name: elsewhere.name,
+        unit: elsewhere.unit,
+        kind: elsewhere.kind,
+        icon: elsewhere.icon,
+        imageAssetId: elsewhere.imageAssetId,
+        imageUrl: elsewhere.imageUrl,
+      });
+      setModal("edit");
+      message("已填入商品信息，请核对存放位置和数量");
       return;
     }
     const isProductCode =
       /^\d{8,14}$/.test(code) || /^[A-Za-z0-9\-]{6,32}$/.test(code);
     if (!isProductCode) {
-      setDraft({ ...newItem(defaultRoom), barcode: code });
+      setDraft({ ...baseDraft, barcode: code });
       setModal("edit");
       message("已识别二维码，请补充物品信息");
       return;
@@ -1216,7 +1354,7 @@ export default function App({
       if (token !== scanSession.current) return;
       if (product) {
         setDraft({
-          ...newItem(defaultRoom),
+          ...baseDraft,
           barcode: code,
           name: product.name,
           unit: product.unit,
@@ -1226,7 +1364,7 @@ export default function App({
         setModal("edit");
         message(`已从${product.source}匹配商品，请补充保质期`);
       } else {
-        setDraft({ ...newItem(defaultRoom), barcode: code });
+        setDraft({ ...baseDraft, barcode: code });
         setModal("edit");
         message(
           warning
@@ -1254,6 +1392,38 @@ export default function App({
     setSpaceMode("rooms");
     go("spaces");
   }, [go]);
+  const openRoomUnits = useCallback((r: string) => {
+    setSpaceDrill({ room: r });
+  }, []);
+  const openPendingPlacement = useCallback(() => {
+    setSpaceMode("rooms");
+    go("spaces");
+    setSpaceDrill({ room: PENDING_PLACEMENT_ROOM, pending: true });
+  }, [go]);
+  const openUnitFromDetail = useCallback(
+    (r: string, unitName: string, zoneId?: string) => {
+      close();
+      go("spaces");
+      setSpaceDrill({ room: r, unit: unitName, zoneId });
+    },
+    [close, go],
+  );
+  const startEntryInUnit = useCallback(
+    (
+      r: string,
+      unitName: string,
+      zone?: { zoneId: string; zoneName: string },
+    ) => {
+      setEntryPreset({
+        room: r,
+        place: unitName,
+        zoneId: zone?.zoneId || "",
+        zoneName: zone?.zoneName || "",
+      });
+      setModal("add");
+    },
+    [],
+  );
   const openRoomItems = useCallback(
     (r: string) => {
       setRoom(r);
@@ -1310,8 +1480,12 @@ export default function App({
     aiError("");
     try {
       const o = await identify(photo, s, allTags);
+      const preset = entryPresetRef.current;
+      const baseDraft = preset
+        ? newItem(preset.room, preset)
+        : newItem(defaultRoom);
       setDraft({
-        ...newItem(defaultRoom),
+        ...baseDraft,
         name: o.name,
         unit: o.unit,
         expiry: validDate(o.expiry) ? o.expiry : "",
@@ -1460,7 +1634,9 @@ export default function App({
           <TabPager
             ref={pagerRef}
             page={mainIndex}
-            scrollEnabled={!modal && tab !== "alerts"}
+            scrollEnabled={
+              !modal && tab !== "alerts" && !spaceDrill && !canvasTarget
+            }
             onPageSelected={handlePageSelected}
           >
           <ScrollView
@@ -1502,13 +1678,15 @@ export default function App({
           />
           <SpacesTab
             allRooms={allRooms}
-            items={liveItems}
+            items={placedItems}
             frame={frame}
             mode={spaceMode}
             onMode={setSpaceMode}
             usedTags={usedTags}
             tagStats={tagStats}
-            onOpenRoom={openRoomItems}
+            onOpenRoom={openRoomUnits}
+            pendingCount={pendingPlacementItems.length}
+            onOpenPendingPlacement={openPendingPlacement}
             onOpenTag={openTagItems}
             onManageTags={() => openConfig("tags")}
             scrollRef={spacesScrollRef}
@@ -1529,6 +1707,7 @@ export default function App({
             <SettingsPage
               s={s}
               spacePlaces={spacePlaces}
+              unitLayoutCount={liveLayouts.length}
               count={liveItems.length}
               tagCount={allTags.length}
               taggedItemCount={taggedItemCount}
@@ -1539,6 +1718,131 @@ export default function App({
           </ScrollView>
         </TabPager>
         </Animated.View>
+        {tab === "spaces" && spaceDrill && (() => {
+          const drillRoom = spaceDrill.room;
+          const roomUnits = [
+            ...new Set([
+              ...(spacePlaces[drillRoom] || []),
+              ...liveLayouts
+                .filter((l) => l.room === drillRoom)
+                .map((l) => l.name),
+              ...placedItems
+                .filter((i) => i.room === drillRoom && i.place.trim())
+                .map((i) => i.place.trim()),
+            ]),
+          ];
+          return (
+            <View
+              style={{
+                position: "absolute",
+                inset: 0,
+                backgroundColor: C.paper,
+              }}
+            >
+              {spaceDrill.pending ? (
+                <PendingPlacementView
+                  items={pendingPlacementItems}
+                  days={s.days}
+                  onBack={() => setSpaceDrill(null)}
+                  onPlaceItem={editItem}
+                />
+              ) : spaceDrill.unit === undefined ? (
+                <RoomUnitsView
+                  room={drillRoom}
+                  units={roomUnits}
+                  items={placedItems}
+                  unitLayouts={liveLayouts}
+                  days={s.days}
+                  frame={frame}
+                  onBack={() => setSpaceDrill(null)}
+                  onOpenAllRoomItems={() => openRoomItems(drillRoom)}
+                  onOpenUnit={(unitName) =>
+                    setSpaceDrill({ room: drillRoom, unit: unitName })
+                  }
+                  onOpenUnitEditor={(unitName, openTemplates) =>
+                    setCanvasTarget({
+                      room: drillRoom,
+                      unit: unitName,
+                      openTemplates,
+                    })
+                  }
+                  onAddUnit={(unitName, openLayout) => {
+                    writes.current = writes.current
+                      .then(() => addUnitToSpace(drillRoom, unitName))
+                      .then((res) => {
+                        setItems(res.items);
+                        setSpaces(res.spaces);
+                        setUnitLayouts(res.unitLayouts);
+                        if (openLayout) {
+                          setCanvasTarget({
+                            room: drillRoom,
+                            unit: unitName,
+                            openTemplates: true,
+                          });
+                        } else {
+                          message("单元已添加");
+                        }
+                      })
+                      .catch(() => message("添加单元失败，请检查设备存储空间"));
+                  }}
+                />
+              ) : (
+                <UnitDetailView
+                  room={drillRoom}
+                  unitName={spaceDrill.unit}
+                  existingNames={roomUnits}
+                  layoutRecord={layoutByUnitKey.get(
+                    unitKey(drillRoom, spaceDrill.unit),
+                  )}
+                  items={placedItems}
+                  days={s.days}
+                  frame={frame}
+                  initialZoneId={spaceDrill.zoneId}
+                  onBack={() => setSpaceDrill({ room: drillRoom })}
+                  onOpenEditor={(openTemplates) =>
+                    setCanvasTarget({
+                      room: drillRoom,
+                      unit: spaceDrill.unit || "",
+                      openTemplates,
+                    })
+                  }
+                  onRenameUnit={(nextName) => {
+                    const oldName = spaceDrill.unit || "";
+                    writes.current = writes.current
+                      .then(() =>
+                        renameUnitInSpace(drillRoom, oldName, nextName),
+                      )
+                      .then((res) => {
+                        setItems(res.items);
+                        setSpaces(res.spaces);
+                        setUnitLayouts(res.unitLayouts);
+                        setSpaceDrill((cur) =>
+                          cur && cur.room === drillRoom && cur.unit === oldName
+                            ? { ...cur, unit: nextName }
+                            : cur,
+                        );
+                        message("单元已重命名");
+                      })
+                      .catch(() => message("重命名失败，请检查设备存储空间"));
+                  }}
+                  onQuickAdd={(zone) =>
+                    startEntryInUnit(drillRoom, spaceDrill.unit || "", zone)
+                  }
+                  onAssignZone={(it, zoneId, zoneName) => {
+                    save({
+                      ...it,
+                      zoneId,
+                      zoneName,
+                      updated: Date.now(),
+                    });
+                    message(`已归入「${zoneName}」`);
+                  }}
+                  onItem={detail}
+                />
+              )}
+            </View>
+          );
+        })()}
         {shownAlerts && (
           <Animated.View
             {...alertsSwipe.panHandlers}
@@ -1815,7 +2119,9 @@ export default function App({
                     </Circle>
                   )}
                   <T size={22} w="800" lines={1} style={{ flex: 1, minWidth: 0 }}>
-                    {labels[shownModal]}
+                    {shownModal === "edit" && draft.pendingLocation
+                      ? "物品归位"
+                      : labels[shownModal]}
                   </T>
                 </View>
                 <Circle
@@ -1846,14 +2152,52 @@ export default function App({
                   item={draft}
                   availableRooms={allRooms}
                   spacePlaces={spacePlaces}
+                  unitLayouts={liveLayouts}
                   availableTags={allTags}
+                  saving={savingPlacementId === draft.id}
                   onSuggestNote={
                     aiConfigured
                       ? (name, isMed, signal) =>
                           suggestItemNote(name, s, { isMedicine: isMed, signal })
                       : undefined
                   }
+                  onEditUnitLayout={(
+                    targetRoom,
+                    targetUnit,
+                    openTemplates,
+                    onLayoutChanged,
+                  ) => {
+                    Keyboard.dismiss();
+                    setCanvasTarget({
+                      room: targetRoom,
+                      unit: targetUnit,
+                      openTemplates,
+                      onLayoutChanged,
+                    });
+                  }}
                   onSave={(i) => {
+                    if (draft.pendingLocation) {
+                      if (savingPlacementId) return;
+                      setSavingPlacementId(i.id);
+                      const placed = {
+                        ...i,
+                        updated: Math.max(i.updated, draft.updated + 1),
+                        dirty: true,
+                      };
+                      void runSerialized(() => upsertItem(placed))
+                        .then(() => {
+                          setItems((prev) =>
+                            prev.map((item) => item.id === placed.id ? placed : item),
+                          );
+                          if (modalRef.current === "edit" && draftRef.current.id === placed.id) {
+                            close();
+                          }
+                          message("物品已归位");
+                        })
+                        .catch(() => message("归位保存失败，请重试"))
+                        .finally(() => setSavingPlacementId(""));
+                      return;
+                    }
                     save(i);
                     close();
                     message("物品已保存");
@@ -1864,10 +2208,15 @@ export default function App({
                 <Detail
                   item={current}
                   days={s.days}
-                  onEdit={() => {
-                    setDraft(current);
-                    setModal("edit");
-                  }}
+                  unitLayout={
+                    current.room && current.place
+                      ? layoutByUnitKey.get(
+                          unitKey(current.room, current.place),
+                        )
+                      : undefined
+                  }
+                  onOpenUnit={openUnitFromDetail}
+                  onEdit={() => editItem(current)}
                   onSave={save}
                   onTag={openTagItems}
                   onDelete={() => {
@@ -1998,7 +2347,20 @@ export default function App({
                 <SpaceConfig
                   spacePlaces={spacePlaces}
                   itemCounts={roomCounts}
-                  onSave={(nextSpacePlaces, renames) => {
+                  unitLayouts={liveLayouts}
+                  onEditUnitLayout={(targetRoom, targetUnit, openTemplates) => {
+                    Keyboard.dismiss();
+                    setCanvasTarget({
+                      room: targetRoom,
+                      unit: targetUnit,
+                      openTemplates,
+                    });
+                  }}
+                  onSave={(
+                    nextSpacePlaces,
+                    renames,
+                    unitRenames: UnitRenameOp[],
+                  ) => {
                     const resolveRoom = (r: string) => {
                       let cur = r;
                       for (const [from, to] of renames) {
@@ -2010,12 +2372,19 @@ export default function App({
                       setRoom(resolveRoom(room));
                     }
                     writes.current = writes.current
-                      .then(() => saveSpacesWithRenames(nextSpacePlaces, renames))
+                      .then(() =>
+                        saveSpacesWithRenames(
+                          nextSpacePlaces,
+                          renames,
+                          unitRenames,
+                        ),
+                      )
                       .then((res) => {
                         setItems(res.items);
                         setSpaces(res.spaces);
+                        setUnitLayouts(res.unitLayouts);
                         close();
-                        message("空间与位置已保存");
+                        message("空间与单元已保存");
                       })
                       .catch(() => message("空间配置保存失败，请检查设备存储空间"));
                   }}
@@ -2082,6 +2451,7 @@ export default function App({
                   items={items}
                   spaces={spaces}
                   presetTags={presetTags}
+                  unitLayouts={unitLayouts}
                   onExportZip={async () => {
                     const prepared = await runSerialized(() =>
                       prepareBackupZip(),
@@ -2101,19 +2471,23 @@ export default function App({
                       prepared.bytes,
                     );
                   }}
-                  onImportBackup={async (backup, mode) => {
+                  onImportBackup={async (backup, mode, layoutConfirmation) => {
                     const res = await runSerialized(() =>
-                      applyBackupImport(backup, mode),
+                      applyBackupImport(backup, mode, layoutConfirmation),
                     );
                     setItems(res.items);
                     setSpaces(res.spaces);
                     setPresetTags(res.presetTags);
+                    setUnitLayouts(res.unitLayouts);
+                    setSpaceDrill(null);
+                    setCanvasTarget(null);
                     setRoom("全部");
                     setTag("全部");
                     setQuery("");
                     select("");
                     return res.stats;
                   }}
+                  onOpenPendingPlacement={openPendingPlacement}
                   onNotice={message}
                 />
               )}
@@ -2121,12 +2495,55 @@ export default function App({
           </Animated.View>
         </KeyboardLift>
       )}
+      {canvasTarget && (
+        <UnitCanvasEditor
+          room={canvasTarget.room}
+          unitName={canvasTarget.unit}
+          existing={layoutByUnitKey.get(
+            unitKey(canvasTarget.room, canvasTarget.unit),
+          )}
+          unitItems={placedItems.filter(
+            (i) =>
+              i.room === canvasTarget.room && i.place === canvasTarget.unit,
+          )}
+          initialOpenTemplates={canvasTarget.openTemplates}
+          onCancel={() => setCanvasTarget(null)}
+          onSave={(record, mergeMap) => {
+            writes.current = writes.current
+              .then(() => saveUnitLayout(record, mergeMap))
+              .then((res) => {
+                const saved = res.unitLayouts.find(
+                  (layout) => layout.id === record.id && !layout.deleted,
+                );
+                canvasTarget.onLayoutChanged?.(saved?.layout ?? null, mergeMap);
+                setItems(res.items);
+                setSpaces(res.spaces);
+                setUnitLayouts(res.unitLayouts);
+                setCanvasTarget(null);
+                message("布局已保存");
+              })
+              .catch(() => message("布局保存失败，请检查设备存储空间"));
+          }}
+          onDeleteLayout={(layoutId) => {
+            writes.current = writes.current
+              .then(() => deleteUnitLayout(layoutId))
+              .then((res) => {
+                canvasTarget.onLayoutChanged?.(null);
+                setItems(res.items);
+                setUnitLayouts(res.unitLayouts);
+                setCanvasTarget(null);
+                message("已移除布局");
+              })
+              .catch(() => message("移除布局失败，请检查设备存储空间"));
+          }}
+        />
+      )}
       {!!shownNotice && (
         <Animated.View
           pointerEvents="none"
           style={{
             position: "absolute",
-            zIndex: 20,
+            zIndex: 35,
             ...(shownModal
               ? { top: 12 }
               : { bottom: 74 }),

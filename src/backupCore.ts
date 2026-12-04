@@ -9,21 +9,30 @@ import { isValidIconId, localKinds } from "./icons";
 import {
   Item,
   MAX_ITEM_TAGS,
+  PENDING_PLACEMENT_ROOM,
   PresetTagRecord,
   SpaceRecord,
   getItemNote,
   getItemTags,
+  formatItemLocation,
   isValidAssetId,
   isValidHttpsUrl,
   normalizeNote,
+  normalizeOriginalLocation,
   normalizePlaces,
   normalizeTag,
   normalizeTags,
   validDate,
 } from "./model";
+import {
+  UnitLayoutRecord,
+  sanitizeUnitLayoutRecord,
+  unitKey,
+} from "./unitLayout";
+import { LayoutConflictSummary, planBackupLayoutMerge } from "./backupLayoutMerge";
 
 export const BACKUP_FORMAT = "wubu-backup";
-export const BACKUP_VERSION = 1;
+export const BACKUP_VERSION = 2;
 export const MAX_BACKUP_BYTES = 50 * 1024 * 1024;
 export const MAX_BACKUP_ITEMS = 20000;
 export const MAX_BACKUP_ASSETS = 2000;
@@ -45,6 +54,7 @@ export type BackupPayload = {
   items: Item[];
   spaces: SpaceRecord[];
   presetTags: PresetTagRecord[];
+  unitLayouts?: UnitLayoutRecord[];
 };
 
 export type ImportMode = "merge" | "replace";
@@ -55,6 +65,7 @@ export type ParsedBackup = {
   items: Item[];
   spaces: SpaceRecord[];
   presetTags: PresetTagRecord[];
+  unitLayouts: UnitLayoutRecord[];
   assets: Record<string, BackupAssetBinary>;
   warnings: string[];
 };
@@ -68,7 +79,11 @@ export type ImportPlanSummary = {
   removedItems: number;
   spaceCount: number;
   tagCount: number;
+  layoutCount: number;
   assetCount: number;
+  layoutConflicts: LayoutConflictSummary[];
+  stagedItems: number;
+  layoutConfirmation?: string;
 };
 
 const VALID_KINDS = new Set(localKinds.map((k) => k.id));
@@ -142,6 +157,7 @@ export function buildBackupPayload(input: {
   items: Item[];
   spaces: SpaceRecord[];
   presetTags: PresetTagRecord[];
+  unitLayouts?: UnitLayoutRecord[];
   appVersion: string;
   exportedAt?: string;
 }): BackupPayload {
@@ -152,7 +168,10 @@ export function buildBackupPayload(input: {
       id: i.id,
       name: i.name,
       room: i.room,
-      place: i.place,
+      place: i.pendingLocation ? formatItemLocation(i.pendingLocation) : i.place,
+      ...(i.zoneId ? { zoneId: i.zoneId } : {}),
+      ...(i.zoneName ? { zoneName: i.zoneName } : {}),
+      ...(i.pendingLocation ? { pendingLocation: i.pendingLocation } : {}),
       quantity: i.quantity,
       unit: i.unit,
       min: i.min,
@@ -192,6 +211,27 @@ export function buildBackupPayload(input: {
       updated: t.updated,
     }));
 
+  const liveLayouts: UnitLayoutRecord[] = (input.unitLayouts || [])
+    .filter((l) => !l.deleted)
+    .sort(
+      (a, b) =>
+        a.room.localeCompare(b.room, "zh-CN") ||
+        a.name.localeCompare(b.name, "zh-CN") ||
+        a.id.localeCompare(b.id),
+    )
+    .map((l) => ({
+      id: l.id,
+      room: l.room,
+      name: l.name,
+      aspectW: l.aspectW,
+      aspectH: l.aspectH,
+      ...(l.widthCm !== undefined ? { widthCm: l.widthCm } : {}),
+      ...(l.heightCm !== undefined ? { heightCm: l.heightCm } : {}),
+      ...(l.templateId ? { templateId: l.templateId } : {}),
+      layout: l.layout,
+      updated: l.updated,
+    }));
+
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -200,6 +240,7 @@ export function buildBackupPayload(input: {
     items: liveItems,
     spaces: liveSpaces,
     presetTags: liveTags,
+    unitLayouts: liveLayouts,
   };
 }
 
@@ -300,6 +341,64 @@ function parsePresetTagsArray(rawTags: unknown): PresetTagRecord[] {
     }));
 }
 
+function parseUnitLayoutsArray(rawLayouts: unknown): {
+  unitLayouts: UnitLayoutRecord[];
+  skipped: number;
+} {
+  if (!Array.isArray(rawLayouts)) return { unitLayouts: [], skipped: 0 };
+  let skipped = 0;
+  const byId = new Map<string, UnitLayoutRecord>();
+  const byUnitKey = new Map<string, UnitLayoutRecord>();
+
+  for (const entry of rawLayouts) {
+    if (!isPlainObject(entry)) {
+      skipped++;
+      continue;
+    }
+    if (entry.deleted === true) continue;
+    const clean = sanitizeUnitLayoutRecord(entry);
+    if (!clean) {
+      skipped++;
+      continue;
+    }
+    const cleanEntry: UnitLayoutRecord = {
+      id: clean.id,
+      room: clean.room,
+      name: clean.name,
+      aspectW: clean.aspectW,
+      aspectH: clean.aspectH,
+      ...(clean.widthCm !== undefined ? { widthCm: clean.widthCm } : {}),
+      ...(clean.heightCm !== undefined ? { heightCm: clean.heightCm } : {}),
+      ...(clean.templateId ? { templateId: clean.templateId } : {}),
+      layout: clean.layout,
+      updated: clean.updated,
+    };
+    const prevById = byId.get(cleanEntry.id);
+    if (prevById && prevById.updated > cleanEntry.updated) continue;
+
+    const key = unitKey(cleanEntry.room, cleanEntry.name);
+    const prevByKey = byUnitKey.get(key);
+    if (prevByKey && prevByKey.id !== cleanEntry.id) {
+      if (prevByKey.updated > cleanEntry.updated) continue;
+      byId.delete(prevByKey.id);
+    }
+
+    if (prevById) {
+      const previousKey = unitKey(prevById.room, prevById.name);
+      if (previousKey !== key && byUnitKey.get(previousKey)?.id === cleanEntry.id) {
+        byUnitKey.delete(previousKey);
+      }
+    }
+    byId.set(cleanEntry.id, cleanEntry);
+    byUnitKey.set(key, cleanEntry);
+  }
+
+  return {
+    unitLayouts: Array.from(byId.values()),
+    skipped,
+  };
+}
+
 export function parseBackupJson(rawText: string): ParsedBackup {
   if (typeof rawText !== "string") {
     throw Error("backup.json 不是有效的 JSON 格式，请选择屋簿导出的备份压缩包");
@@ -332,7 +431,7 @@ export function parseBackupJson(rawText: string): ParsedBackup {
       `该备份由更新版本的屋簿导出（格式 v${parsed.version}），请先更新应用后再导入`,
     );
   }
-  if (parsed.version !== 1) {
+  if (parsed.version !== 1 && parsed.version !== 2) {
     throw Error("压缩包内的 backup.json 格式无效，请选择屋簿导出的备份压缩包");
   }
   if (!Array.isArray(parsed.items)) {
@@ -345,6 +444,9 @@ export function parseBackupJson(rawText: string): ParsedBackup {
   const warnings: string[] = [];
   const spaces = parseSpacesArray(parsed.spaces);
   const presetTags = parsePresetTagsArray(parsed.presetTags);
+  const { unitLayouts, skipped: skippedLayouts } = parseUnitLayoutsArray(
+    parsed.unitLayouts,
+  );
   const fallbackRoom = spaces[0]?.name || "其他";
 
   let skippedItems = 0;
@@ -386,6 +488,14 @@ export function parseBackupJson(rawText: string): ParsedBackup {
     const place =
       typeof entry.place === "string"
         ? entry.place.trim().slice(0, 200).trim()
+        : "";
+    const zoneId =
+      typeof entry.zoneId === "string"
+        ? entry.zoneId.trim().slice(0, 128).trim()
+        : "";
+    const zoneName =
+      typeof entry.zoneName === "string"
+        ? entry.zoneName.trim().slice(0, 64).trim()
         : "";
     const unit =
       typeof entry.unit === "string" && entry.unit.trim()
@@ -435,11 +545,15 @@ export function parseBackupJson(rawText: string): ParsedBackup {
         ? entry.updated
         : fallbackNow;
 
+    const pendingLocation = normalizeOriginalLocation(entry.pendingLocation);
     const normalized: Item = {
       id,
       name,
-      room,
-      place,
+      room: pendingLocation ? PENDING_PLACEMENT_ROOM : room,
+      place: pendingLocation ? "" : place,
+      zoneId: pendingLocation ? "" : zoneId,
+      zoneName: pendingLocation ? "" : zoneName,
+      pendingLocation,
       quantity: entry.quantity,
       unit,
       min,
@@ -473,8 +587,16 @@ export function parseBackupJson(rawText: string): ParsedBackup {
   if (badExpiry > 0) {
     warnings.push(`已清除 ${badExpiry} 条无效到期日期`);
   }
+  if (skippedLayouts > 0) {
+    warnings.push(`已跳过 ${skippedLayouts} 条格式异常的单元布局`);
+  }
 
-  if (items.length === 0 && spaces.length === 0 && presetTags.length === 0) {
+  if (
+    items.length === 0 &&
+    spaces.length === 0 &&
+    presetTags.length === 0 &&
+    unitLayouts.length === 0
+  ) {
     throw Error("该备份压缩包中没有可导入的数据");
   }
 
@@ -486,6 +608,7 @@ export function parseBackupJson(rawText: string): ParsedBackup {
     items,
     spaces,
     presetTags,
+    unitLayouts,
     assets: {},
     warnings,
   };
@@ -496,19 +619,27 @@ export function planImport(
     items: Item[];
     spaces: SpaceRecord[];
     presetTags: PresetTagRecord[];
+    unitLayouts?: UnitLayoutRecord[];
   },
   backup: ParsedBackup,
   mode: ImportMode,
 ): ImportPlanSummary {
   const liveItems = current.items.filter((i) => !i.deleted);
   const liveById = new Map(liveItems.map((i) => [i.id, i]));
+  const layoutMerge = planBackupLayoutMerge(
+    current.unitLayouts || [],
+    backup.unitLayouts,
+    liveItems,
+    backup.items,
+  );
+  const effectiveMode = layoutMerge.confirmation ? "merge" : mode;
 
   let addedItems = 0;
   let updatedItems = 0;
   let keptItems = 0;
   let removedItems = 0;
 
-  if (mode === "merge") {
+  if (effectiveMode === "merge") {
     for (const b of backup.items) {
       const cur = liveById.get(b.id);
       if (!cur) {
@@ -535,7 +666,7 @@ export function planImport(
   }
 
   return {
-    mode,
+    mode: effectiveMode,
     totalBackupItems: backup.items.length,
     addedItems,
     updatedItems,
@@ -543,7 +674,11 @@ export function planImport(
     removedItems,
     spaceCount: backup.spaces.length,
     tagCount: backup.presetTags.length,
+    layoutCount: backup.unitLayouts.length,
     assetCount: Object.keys(backup.assets).length,
+    layoutConflicts: layoutMerge.conflicts,
+    stagedItems: layoutMerge.stagedItems,
+    layoutConfirmation: layoutMerge.confirmation,
   };
 }
 
@@ -551,6 +686,7 @@ export function buildBackupZip(input: {
   items: Item[];
   spaces: SpaceRecord[];
   presetTags: PresetTagRecord[];
+  unitLayouts?: UnitLayoutRecord[];
   assetFiles?: Record<string, Uint8Array>;
   appVersion: string;
   exportedAt?: string;
@@ -559,6 +695,7 @@ export function buildBackupZip(input: {
     items: input.items,
     spaces: input.spaces,
     presetTags: input.presetTags,
+    unitLayouts: input.unitLayouts,
     appVersion: input.appVersion,
     exportedAt: input.exportedAt,
   });

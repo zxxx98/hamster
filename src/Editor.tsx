@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -6,6 +6,7 @@ import {
   Modal,
   TextInput,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -18,8 +19,10 @@ import {
   Barcode,
   Camera,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ImagePlus,
+  LayoutGrid,
   Maximize2,
   Search,
   Sparkles,
@@ -45,6 +48,7 @@ import {
   Item,
   MAX_ITEM_TAGS,
   MAX_NOTE_LENGTH,
+  formatItemLocation,
   getItemNote,
   getItemTags,
   isMedicineItem,
@@ -57,6 +61,14 @@ import {
   dueSoon,
   needsStock,
 } from "./model";
+import {
+  UnitLayoutRecord,
+  UnitLayoutSpec,
+  collectZoneMap,
+  resolveMergedZoneId,
+  resolveUnitZones,
+} from "./unitLayout";
+import { UnitDiagram } from "./UnitDiagram";
 import { ItemArt, ItemVisual, OnlineIcon } from "./Art";
 import {
   iconCategories,
@@ -526,23 +538,40 @@ export function Editor({
   item,
   availableRooms,
   spacePlaces,
+  unitLayouts,
   availableTags,
   onSuggestNote,
+  onEditUnitLayout,
   onSave,
+  saving = false,
 }: {
   item: Item;
   availableRooms: string[];
   spacePlaces: Record<string, string[]>;
+  unitLayouts: UnitLayoutRecord[];
   availableTags: string[];
   onSuggestNote?: (
     name: string,
     isMed: boolean,
     signal: AbortSignal,
   ) => Promise<{ note: string; isMedicine: boolean }>;
+  onEditUnitLayout?: (
+    room: string,
+    unitName: string,
+    openTemplates: boolean,
+    onLayoutChanged: (
+      layout: UnitLayoutSpec | null,
+      mergeMap?: Record<string, string>,
+    ) => void,
+  ) => void;
   onSave: (i: Item) => void;
+  saving?: boolean;
 }) {
+  const { width: winWidth } = useWindowDimensions();
   const [v, set] = useState<Item>(() => ({
       ...item,
+      zoneId: item.zoneId || "",
+      zoneName: item.zoneName || "",
       tags: getItemTags(item),
       note: getItemNote(item),
     })),
@@ -550,7 +579,7 @@ export function Editor({
     [amount, setAmount] = useState(String(v.quantity)),
     [minimum, setMinimum] = useState(String(v.min)),
     [error, setError] = useState<keyof typeof fieldErrors | null>(null),
-    [showLocation, setShowLocation] = useState(false),
+    [showLocation, setShowLocation] = useState(Boolean(item.pendingLocation)),
     [showTags, setShowTags] = useState(false),
     [newTag, setNewTag] = useState(""),
     [tagError, setTagError] = useState(""),
@@ -563,8 +592,13 @@ export function Editor({
   const onNoteFocus = useKeyboardInputFocus(noteInputRef);
   const suggestAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => suggestAbortRef.current?.abort(), []);
-  const change = (k: keyof Item, val: string) =>
-    set((a) => ({ ...a, [k]: val }));
+  const change = (k: keyof Item, val: string) => {
+    if (k === "room" || k === "place") {
+      set((a) => ({ ...a, [k]: val, zoneId: "", zoneName: "" }));
+    } else {
+      set((a) => ({ ...a, [k]: val }));
+    }
+  };
 
   const currentTags = getItemTags(v);
   const candidateTags = normalizeTags([...currentTags, ...availableTags]);
@@ -680,11 +714,15 @@ export function Editor({
       return setError("minimum");
     }
     setError(null);
+    const cleanPlace = v.place.trim();
     onSave({
       ...v,
       name: v.name.trim(),
       room: v.room.trim(),
-      place: v.place.trim(),
+      place: cleanPlace,
+      zoneId: cleanPlace ? v.zoneId || "" : "",
+      zoneName: cleanPlace ? v.zoneName || "" : "",
+      pendingLocation: undefined,
       unit: v.unit.trim() || "件",
       quantity: Number(amount),
       min: Number(minimum),
@@ -694,9 +732,70 @@ export function Editor({
     });
   }
 
-  const presetPlaces = !custom ? spacePlaces[v.room] || [] : [];
-  const locationSummary = v.room.trim()
-    ? [v.room.trim(), v.place.trim()].filter(Boolean).join(" / ")
+  const cleanRoom = v.room.trim();
+  const cleanPlace = v.place.trim();
+  const layoutUnitsInRoom = useMemo(
+    () =>
+      unitLayouts
+        .filter((l) => !l.deleted && l.room === cleanRoom)
+        .map((l) => l.name),
+    [unitLayouts, cleanRoom],
+  );
+  const presetPlaces = useMemo(
+    () =>
+      !custom
+        ? [...new Set([...(spacePlaces[v.room] || []), ...layoutUnitsInRoom])]
+        : layoutUnitsInRoom,
+    [custom, spacePlaces, v.room, layoutUnitsInRoom],
+  );
+  const matchedLayout = useMemo(
+    () =>
+      cleanRoom && cleanPlace
+        ? unitLayouts.find(
+            (l) => !l.deleted && l.room === cleanRoom && l.name === cleanPlace,
+          )
+        : undefined,
+    [unitLayouts, cleanRoom, cleanPlace],
+  );
+  const matchedZones = useMemo(
+    () => (matchedLayout ? resolveUnitZones(matchedLayout.layout) : []),
+    [matchedLayout],
+  );
+
+  function editUnitLayout(openTemplates: boolean) {
+    onEditUnitLayout?.(
+      cleanRoom,
+      cleanPlace,
+      openTemplates,
+      (layout, mergeMap = {}) => {
+        const zones = layout ? collectZoneMap(layout) : undefined;
+        set((prev) => {
+          if (prev.room.trim() !== cleanRoom || prev.place.trim() !== cleanPlace) {
+            return prev;
+          }
+          const zoneId = resolveMergedZoneId(prev.zoneId || "", mergeMap);
+          const zoneName = zones?.get(zoneId) || "";
+          return { ...prev, zoneId: zoneName ? zoneId : "", zoneName };
+        });
+      },
+    );
+  }
+
+  useEffect(() => {
+    if (!v.zoneId || !matchedLayout) return;
+    const found = matchedZones.find((z) => z.id === v.zoneId);
+    if (!found) {
+      set((prev) =>
+        prev.zoneId ? { ...prev, zoneId: "", zoneName: "" } : prev,
+      );
+    } else if (found.name !== (v.zoneName || "")) {
+      set((prev) =>
+        prev.zoneId === found.id ? { ...prev, zoneName: found.name } : prev,
+      );
+    }
+  }, [matchedLayout, matchedZones, v.zoneId, v.zoneName]);
+  const locationSummary = cleanRoom
+    ? formatItemLocation(v)
     : "选择空间";
   const tagSummary = currentTags.length
     ? currentTags.map((t) => "#" + t).join("  ")
@@ -721,6 +820,11 @@ export function Editor({
         />
       </View>
       {error === "quantity" && <T color={C.red}>{fieldErrors.quantity}</T>}
+      {v.pendingLocation && (
+        <T size={13} color={C.muted}>
+          原位置 {formatItemLocation(v.pendingLocation)}
+        </T>
+      )}
       <EditorDisclosure
         title="收纳位置"
         summary={locationSummary}
@@ -766,8 +870,8 @@ export function Editor({
         </View>
         <View style={{ gap: 8 }}>
           <Field
-            label="具体位置"
-            placeholder="例如 冰箱冷藏层"
+            label="收纳单元"
+            placeholder="例如 衣柜、冰箱、书桌洞洞板"
             value={v.place}
             onChange={(s) => change("place", s)}
           />
@@ -782,6 +886,90 @@ export function Editor({
                 />
               ))}
             </View>
+          )}
+          {matchedLayout ? (
+            <View
+              style={{
+                marginTop: 4,
+                gap: 8,
+                borderTopWidth: 1,
+                borderTopColor: "#e6e5da",
+                paddingTop: 10,
+              }}
+            >
+              <View style={between}>
+                <T size={12} w="700">
+                  点选内部区域（选填）
+                </T>
+                {onEditUnitLayout && (
+                  <Btn
+                    label="调整单元结构"
+                    onPress={() => editUnitLayout(false)}
+                    style={[row, { gap: 4 }]}
+                  >
+                    <LayoutGrid size={12} color={C.muted} />
+                    <T size={12} color={C.muted} w="600">
+                      调整结构
+                    </T>
+                  </Btn>
+                )}
+              </View>
+              <UnitDiagram
+                layout={matchedLayout.layout}
+                aspectW={matchedLayout.aspectW}
+                aspectH={matchedLayout.aspectH}
+                width={Math.max(180, Math.min(winWidth, 496) - 88)}
+                maxHeight={190}
+                variant="browse"
+                selectedZoneId={v.zoneId || ""}
+                onSelectZone={(zid) => {
+                  const zone = matchedZones.find((z) => z.id === zid);
+                  if (!zone) return;
+                  set((prev) =>
+                    prev.zoneId === zid
+                      ? { ...prev, zoneId: "", zoneName: "" }
+                      : { ...prev, zoneId: zone.id, zoneName: zone.name },
+                  );
+                }}
+              />
+              {!!v.zoneName && (
+                <View style={between}>
+                  <T size={12} color={C.muted}>
+                    已选区域：{v.zoneName}
+                  </T>
+                  <Btn
+                    label="清除区域选择"
+                    onPress={() =>
+                      set((prev) => ({ ...prev, zoneId: "", zoneName: "" }))
+                    }
+                  >
+                    <T size={12} color={C.muted}>
+                      清除
+                    </T>
+                  </Btn>
+                </View>
+              )}
+            </View>
+          ) : (
+            !!cleanRoom &&
+            !!cleanPlace &&
+            !!onEditUnitLayout && (
+              <Btn
+                label="设置内部区域图"
+                onPress={() => editUnitLayout(true)}
+                style={{
+                  alignSelf: "flex-start",
+                  ...row,
+                  gap: 5,
+                  paddingVertical: 4,
+                }}
+              >
+                <LayoutGrid size={13} color={C.muted} />
+                <T size={12} color={C.muted} w="600">
+                  为「{cleanPlace}」设置内部区域图 ›
+                </T>
+              </Btn>
+            )
           )}
         </View>
       </EditorDisclosure>
@@ -989,13 +1177,19 @@ export function Editor({
           onChange={(appearance) => set((draft) => ({ ...draft, ...appearance }))}
         />
       </EditorDisclosure>
-      <Primary label="保存物品" onPress={save} />
+      <Primary
+        label={v.pendingLocation ? "保存新位置" : "保存物品"}
+        loading={saving}
+        onPress={save}
+      />
     </View>
   );
 }
 export function Detail({
   item,
   days,
+  unitLayout,
+  onOpenUnit,
   onEdit,
   onSave,
   onDelete,
@@ -1003,6 +1197,8 @@ export function Detail({
 }: {
   item: Item;
   days: number;
+  unitLayout?: UnitLayoutRecord;
+  onOpenUnit?: (room: string, unitName: string, zoneId?: string) => void;
   onEdit: () => void;
   onSave: (i: Item) => void;
   onDelete: () => void;
@@ -1032,11 +1228,10 @@ export function Detail({
       </View>
       <View style={{ ...box, padding: 15, gap: 16, backgroundColor: C.white }}>
         {[
-          [
-            MapPin,
-            "存放位置",
-            item.room + (item.place ? " / " + item.place : ""),
-          ],
+          [MapPin, "存放位置", formatItemLocation(item)],
+          ...(item.pendingLocation
+            ? [[MapPin, "原位置", formatItemLocation(item.pendingLocation)]]
+            : []),
           [CalendarDays, "到期日期", item.expiry || "未设置"],
           [Package, "补货线", item.min + " " + item.unit],
           ...(item.barcode ? [[Barcode, "条形码", item.barcode]] : []),
@@ -1065,6 +1260,46 @@ export function Detail({
             </View>
           );
         })}
+        {unitLayout && (
+          <Btn
+            label="查看单元内部位置图"
+            onPress={() => onOpenUnit?.(item.room, item.place, item.zoneId)}
+            style={{
+              ...box,
+              borderColor: "#d6d5c8",
+              backgroundColor: "#f7f6ee",
+              padding: 10,
+              ...row,
+              gap: 12,
+            }}
+          >
+            <UnitDiagram
+              layout={unitLayout.layout}
+              aspectW={unitLayout.aspectW}
+              aspectH={unitLayout.aspectH}
+              width={72}
+              maxHeight={72}
+              variant="mini"
+              selectedZoneId={item.zoneId || ""}
+            />
+            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+              <T size={13} w="700" lines={1}>
+                {item.room} / {item.place}
+              </T>
+              <T size={12} color={C.muted} lines={1}>
+                {item.zoneName
+                  ? `所在区域：${item.zoneName}`
+                  : "尚未指定内部区域"}
+              </T>
+              <View style={[row, { gap: 3 }]}>
+                <T size={11} color={C.ink} w="700">
+                  查看整单元分布
+                </T>
+                <ChevronRight size={13} color={C.ink} />
+              </View>
+            </View>
+          </Btn>
+        )}
         <View style={[between, { gap: 12, alignItems: "flex-start" }]}>
           <View
             style={[
@@ -1195,7 +1430,7 @@ export function Detail({
           </Circle>
         </View>
       </View>
-      <Primary label="编辑物品" onPress={onEdit} />
+      <Primary label={item.pendingLocation ? "重新归位" : "编辑物品"} onPress={onEdit} />
       {confirm ? (
         <View style={{ gap: 10 }}>
           <T color={C.red}>确定删除「{item.name}」？</T>

@@ -1,4 +1,4 @@
-import { Settings, hasDomesticBarcodeConfig } from "./model";
+import { Item, Settings, hasDomesticBarcodeConfig } from "./model";
 
 export type BarcodeProduct = {
   name: string;
@@ -13,6 +13,28 @@ export type BarcodeLookupResult = {
   product: BarcodeProduct | null;
   warning?: string;
 };
+
+export function findBarcodeStock(
+  items: Item[],
+  barcode: string,
+  location: Pick<Item, "room" | "place" | "zoneId"> | null,
+): { existing?: Item; elsewhere?: Item } {
+  let elsewhere: Item | undefined;
+  for (const item of items) {
+    if (item.deleted || item.barcode !== barcode) continue;
+    if (
+      !location ||
+      (!item.pendingLocation &&
+        item.room === location.room &&
+        item.place === location.place &&
+        (item.zoneId || "") === (location.zoneId || ""))
+    ) {
+      return { existing: item };
+    }
+    elsewhere ??= item;
+  }
+  return { elsewhere };
+}
 
 async function timedJson(
   url: string,

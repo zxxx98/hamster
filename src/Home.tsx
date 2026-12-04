@@ -21,6 +21,7 @@ import {
   expText,
   dueSoon,
   needsStock,
+  formatItemLocation,
 } from "./model";
 export type Action = "scan" | "ai" | "edit";
 const entries: { id: Action; label: string; color: string }[] = [
@@ -115,8 +116,9 @@ export const ItemList = memo(function ItemList({
                   lines={1}
                   style={{ flex: 1, minWidth: 0 }}
                 >
-                  {it.room}
-                  {it.place ? " / " + it.place : ""}
+                  {it.pendingLocation
+                    ? `待归位 · 原位置 ${formatItemLocation(it.pendingLocation)}`
+                    : formatItemLocation(it)}
                 </T>
               </View>
               {!!noteHints?.[it.id] && (
@@ -260,7 +262,7 @@ const Home = memo(function Home({
   const theme = heroTheme[period],
     PeriodIcon = period === "morning" ? Sunrise : period === "noon" ? Sun : Moon;
   const totalQty = items.reduce((a, i) => a + i.quantity, 0);
-  const roomCount = new Set(items.map((i) => i.room)).size;
+  const roomCount = new Set(items.filter((i) => !i.pendingLocation).map((i) => i.room)).size;
   const bigNum = String(totalQty).length >= 5;
   const numSize = compact ? (bigNum ? 19 : 22) : bigNum ? 21 : 27;
   const titleSize = compact ? 25 : narrow ? 29 : 34;

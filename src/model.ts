@@ -10,11 +10,21 @@ export const periodLabel: Record<DayPeriod, string> = {
   noon: "中",
   evening: "晚",
 };
+export const PENDING_PLACEMENT_ROOM = "待归位";
+export type OriginalLocation = {
+  room: string;
+  place: string;
+  zoneName: string;
+};
+
 export type Item = {
   id: string;
   name: string;
   room: string;
   place: string;
+  zoneId?: string;
+  zoneName?: string;
+  pendingLocation?: OriginalLocation;
   quantity: number;
   unit: string;
   min: number;
@@ -30,6 +40,11 @@ export type Item = {
   deleted?: boolean;
   serverSeq?: number;
   dirty?: boolean;
+};
+export type UnitRenameOp = {
+  room: string;
+  from: string;
+  to: string;
 };
 export type SpaceRecord = {
   name: string;
@@ -343,11 +358,37 @@ export function needsStock(item: Item) {
 }
 export const expText = (d: number) =>
   d < 0 ? "已过期 " + -d + " 天" : d === 0 ? "今天到期" : d + " 天后到期";
-export const newItem = (defaultRoom = "厨房"): Item => ({
+export function formatItemLocation(
+  item: Pick<Item, "room" | "place" | "zoneName">,
+): string {
+  const room = item.room.trim();
+  const place = item.place.trim();
+  const zoneName = (item.zoneName || "").trim();
+  if (!place) return room;
+  if (!zoneName) return `${room} / ${place}`;
+  return `${room} / ${place} · ${zoneName}`;
+}
+
+export function normalizeOriginalLocation(raw: unknown): OriginalLocation | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const location = raw as Partial<Record<keyof OriginalLocation, unknown>>;
+  if (typeof location.room !== "string" || !location.room.trim()) return undefined;
+  return {
+    room: location.room.trim(),
+    place: typeof location.place === "string" ? location.place.trim() : "",
+    zoneName: typeof location.zoneName === "string" ? location.zoneName.trim() : "",
+  };
+}
+export const newItem = (
+  defaultRoom = "厨房",
+  preset?: { place?: string; zoneId?: string; zoneName?: string },
+): Item => ({
   id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
   name: "",
   room: defaultRoom,
-  place: "",
+  place: preset?.place || "",
+  zoneId: preset?.zoneId || "",
+  zoneName: preset?.zoneName || "",
   quantity: 1,
   unit: "件",
   min: 0,
@@ -399,6 +440,10 @@ export function validateItem(x: unknown): x is Item {
     (!r.imageAssetId || isValidAssetId(r.imageAssetId)) &&
     (!r.imageUrl || isValidHttpsUrl(r.imageUrl)) &&
     (!("icon" in r) || r.icon === undefined || typeof r.icon === "string") &&
+    (!("zoneId" in r) || r.zoneId === undefined || typeof r.zoneId === "string") &&
+    (!("zoneName" in r) ||
+      r.zoneName === undefined ||
+      typeof r.zoneName === "string") &&
     (!("note" in r) || r.note === undefined || typeof r.note === "string") &&
     (!("tags" in r) ||
       r.tags === undefined ||
