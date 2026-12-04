@@ -1,0 +1,8 @@
+{
+  "platforms": ["android", "apple"],
+  "android": { "modules": ["app.wubu.backup.RemoteBackupModule"] },
+  "apple": {
+    "modules": ["RemoteBackupModule"],
+    "appDelegateSubscribers": ["BackupSessionSubscriber"]
+  }
+}

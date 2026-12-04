@@ -700,6 +700,21 @@ export function collectReferencedAssetIds(
   return ids;
 }
 
+export function validateBackupPayload(payload: BackupPayload, assetCount: number) {
+  if (payload.items.length > MAX_BACKUP_ITEMS) {
+    throw Error(`物品数量超过可恢复的备份上限（${MAX_BACKUP_ITEMS} 条）`);
+  }
+  if (assetCount > MAX_BACKUP_ASSETS) {
+    throw Error(`图片数量超过可恢复的备份上限（${MAX_BACKUP_ASSETS} 张）`);
+  }
+  if (
+    !payload.items.length && !payload.spaces.length &&
+    !payload.presetTags.length && !payload.unitLayouts?.length
+  ) {
+    throw Error("当前没有可备份的数据");
+  }
+}
+
 export function buildBackupZip(input: {
   items: Item[];
   spaces: SpaceRecord[];
@@ -717,26 +732,42 @@ export function buildBackupZip(input: {
     appVersion: input.appVersion,
     exportedAt: input.exportedAt,
   });
-  const jsonText = JSON.stringify(payload, null, 2);
-  const files: Zippable = {
-    "backup.json": [strToU8(jsonText), { level: 6 }],
-  };
-
   const referencedIds = collectReferencedAssetIds(
     payload.items,
     payload.unitLayouts,
   );
+  validateBackupPayload(payload, referencedIds.size);
+  const jsonBytes = strToU8(JSON.stringify(payload));
+  if (jsonBytes.byteLength > MAX_JSON_UNCOMPRESSED_BYTES) {
+    throw Error("备份数据超过可恢复的大小上限");
+  }
+  const files: Zippable = { "backup.json": [jsonBytes, { level: 6 }] };
+  let totalUncompressed = jsonBytes.byteLength;
+  let imageBytes = 0;
   let assetCount = 0;
   for (const assetId of referencedIds) {
     const data = input.assetFiles?.[assetId];
     if (isValidAssetId(assetId) && data && data.byteLength > 0) {
+      totalUncompressed += data.byteLength;
+      imageBytes += data.byteLength;
+      if (
+        data.byteLength > MAX_ASSET_BYTES ||
+        totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES ||
+        imageBytes >= MAX_BACKUP_BYTES
+      ) {
+        throw Error("备份图片超过可恢复的大小上限");
+      }
       files[`images/${assetId}.jpg`] = [data, { level: 0 }];
       assetCount++;
     }
   }
 
+  const bytes = zipSync(files);
+  if (bytes.byteLength > MAX_BACKUP_BYTES) {
+    throw Error("备份压缩包超过可恢复的大小上限（50 MB）");
+  }
   return {
-    bytes: zipSync(files),
+    bytes,
     itemCount: payload.items.length,
     assetCount,
   };

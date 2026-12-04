@@ -9,10 +9,9 @@ import {
   restoreAssetFromBytes,
 } from "./assets";
 import {
-  ImportMode,
-  ImportPlanSummary,
   MAX_BACKUP_BYTES,
-  ParsedBackup,
+  type ImportMode,
+  type ParsedBackup,
   buildBackupFilename,
   buildBackupZip,
   collectReferencedAssetIds,
@@ -21,19 +20,17 @@ import {
   parseBackupZip,
   planImport,
 } from "./backupCore";
-import { importBackupData, loadAllData, upsertAsset } from "./db";
+import { importBackupData, loadBackupSnapshot, upsertAsset } from "./db";
 import { Item, PresetTagRecord, SpaceRecord } from "./model";
 import { UnitLayoutRecord } from "./unitLayout";
 import { CURRENT_VERSION } from "./updaterCore";
 
 export {
-  type ImportMode,
-  type ParsedBackup,
-  type ImportPlanSummary,
   collectReferencedAssetIds,
   planImport,
   formatLocalDateTime,
 };
+export type { ImportMode, ImportPlanSummary, ParsedBackup } from "./backupCore";
 
 export function isPickerCanceledError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || "");
@@ -47,14 +44,19 @@ export async function prepareBackupZip(): Promise<{
   assetCount: number;
   byteSize: number;
 }> {
-  const { items, spaces, presetTags, unitLayouts } = await loadAllData();
+  const { items, spaces, presetTags, unitLayouts } = await loadBackupSnapshot();
   const assetIds = [
     ...collectReferencedAssetIds(items, unitLayouts),
   ];
   const assetFiles: Record<string, Uint8Array> = {};
+  let imageBytes = 0;
   for (const assetId of assetIds) {
     const bytes = await readLocalAssetBytes(assetId);
     if (bytes && bytes.byteLength > 0) {
+      imageBytes += bytes.byteLength;
+      if (imageBytes >= MAX_BACKUP_BYTES) {
+        throw Error("备份图片超过可恢复的大小上限（50 MB）");
+      }
       assetFiles[assetId] = bytes;
     }
   }

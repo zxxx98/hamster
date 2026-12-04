@@ -80,6 +80,9 @@ import {
   reinstallDownloadedApk,
 } from "./updater";
 import { fetchReleaseChanges, parseReleaseNotes } from "./updaterCore";
+import { RemoteBackupPanel } from "./RemoteBackupPanel";
+import { downloadBackupLink } from "./remoteBackup";
+import { RemoteBackupConfig } from "./remoteBackupConfig";
 type Props = {
   s: Settings;
   spacePlaces: Record<string, string[]>;
@@ -223,7 +226,7 @@ export const SettingsPage = memo(function SettingsPage({
     {
       icon: DatabaseBackup,
       label: "导入与导出数据",
-      sub: "导出或导入 ZIP 备份压缩包（含数据与图片）",
+      sub: "本地导入导出、WebDAV 与 R2 备份",
       fn: () => open("backup"),
     },
     {
@@ -1785,6 +1788,9 @@ type DataTransferModalProps = {
   spaces: SpaceRecord[];
   presetTags: PresetTagRecord[];
   unitLayouts?: UnitLayoutRecord[];
+  remoteBackup: RemoteBackupConfig;
+  onRemoteBackupChange: (config: RemoteBackupConfig) => void;
+  onRunRemoteBackup: () => Promise<void>;
   onExportZip: () => Promise<{ itemCount: number; assetCount: number }>;
   onSaveZipToFolder: () => Promise<{ canceled: boolean; savedName: string }>;
   onImportBackup: (
@@ -1796,13 +1802,16 @@ type DataTransferModalProps = {
   onNotice: (msg: string) => void;
 };
 
-type BusyAction = "" | "export-zip" | "save-zip" | "pick" | "import";
+type BusyAction = "" | "export-zip" | "save-zip" | "pick" | "download" | "import";
 
 export function DataTransferModal({
   items,
   spaces,
   presetTags,
   unitLayouts,
+  remoteBackup,
+  onRemoteBackupChange,
+  onRunRemoteBackup,
   onExportZip,
   onSaveZipToFolder,
   onImportBackup,
@@ -1815,6 +1824,8 @@ export function DataTransferModal({
   } | null>(null);
   const [busyAction, setBusyAction] = useState<BusyAction>("");
   const [error, setError] = useState("");
+  const [showRemoteLink, setShowRemoteLink] = useState(false);
+  const [remoteLink, setRemoteLink] = useState("");
   const [pendingImport, setPendingImport] = useState<{
     filename: string;
     backup: ParsedBackup;
@@ -1822,11 +1833,13 @@ export function DataTransferModal({
   const [importMode, setImportMode] = useState<ImportMode>("merge");
   const [stagedItems, setStagedItems] = useState(0);
   const aliveRef = useRef(true);
+  const downloadRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      downloadRef.current?.abort();
     };
   }, []);
 
@@ -1934,6 +1947,29 @@ export function DataTransferModal({
       if (!aliveRef.current) return;
       setError(e instanceof Error ? e.message : "读取备份文件失败，请重试");
     } finally {
+      if (aliveRef.current) setBusyAction("");
+    }
+  }
+
+  async function handleDownloadBackup() {
+    if (busyAction || downloadRef.current || !remoteLink.trim()) return;
+    setError("");
+    setBusyAction("download");
+    const controller = new AbortController();
+    downloadRef.current = controller;
+    try {
+      const result = await downloadBackupLink(remoteLink, remoteBackup, controller.signal);
+      if (!aliveRef.current) return;
+      setPendingImport(result);
+      setImportMode("merge");
+      setRemoteLink("");
+      setShowRemoteLink(false);
+    } catch (cause) {
+      if (aliveRef.current) {
+        setError(cause instanceof Error ? cause.message : "下载备份失败，请重试");
+      }
+    } finally {
+      downloadRef.current = null;
       if (aliveRef.current) setBusyAction("");
     }
   }
@@ -2055,12 +2091,16 @@ export function DataTransferModal({
         )}
       </View>
 
+      <RemoteBackupPanel
+        config={remoteBackup}
+        onChange={onRemoteBackupChange}
+        onRun={onRunRemoteBackup}
+      />
+
       <View style={{ ...ss.card, padding: 14, gap: 12 }}>
-        <T size={15} w="800">
-          导入备份
-        </T>
+        <T size={15} w="800">导入备份</T>
         <T style={ss.hint}>
-          选择屋簿导出的 .zip 备份压缩包，预览确认后再写入本机（自动还原图片）。
+          选择本机 ZIP 或粘贴下载链接，预览确认后再写入本机。
         </T>
         {stagedItems > 0 && !pendingImport && (
           <View style={{ gap: 8 }}>
@@ -2076,28 +2116,60 @@ export function DataTransferModal({
         )}
 
         {!pendingImport || !importPlan ? (
-          <Btn
-            label="选择备份压缩包（ZIP）"
-            disabled={Boolean(busyAction)}
-            onPress={() => void handlePickFile()}
-            style={{
-              ...box,
-              backgroundColor: C.green,
-              minHeight: 44,
-              paddingVertical: 12,
-              paddingHorizontal: 14,
-              ...row,
-              justifyContent: "center",
-              gap: 7,
-            }}
-          >
-            <FolderUp size={16} color={C.ink} />
-            <T size={15} w="800">
-              {busyAction === "pick"
-                ? "正在读取压缩包…"
-                : "选择备份压缩包（ZIP）"}
-            </T>
-          </Btn>
+          <>
+            <Btn
+              label="选择备份压缩包（ZIP）"
+              disabled={Boolean(busyAction)}
+              onPress={() => void handlePickFile()}
+              style={{
+                ...box,
+                backgroundColor: C.green,
+                minHeight: 44,
+                paddingVertical: 12,
+                paddingHorizontal: 14,
+                ...row,
+                justifyContent: "center",
+                gap: 7,
+              }}
+            >
+              <FolderUp size={16} color={C.ink} />
+              <T size={15} w="800">
+                {busyAction === "pick"
+                  ? "正在读取压缩包…"
+                  : "选择备份压缩包（ZIP）"}
+              </T>
+            </Btn>
+            {showRemoteLink ? (
+              <View style={{ gap: 10 }}>
+                <Field
+                  label="HTTPS 备份下载链接"
+                  placeholder="https://…"
+                  value={remoteLink}
+                  onChange={setRemoteLink}
+                  onSubmit={() => void handleDownloadBackup()}
+                />
+                <Primary
+                  label={busyAction === "download" ? "正在下载…" : "下载并预览"}
+                  loading={busyAction === "download"}
+                  disabled={Boolean(busyAction) || !remoteLink.trim()}
+                  onPress={() => void handleDownloadBackup()}
+                />
+              </View>
+            ) : (
+              <Btn
+                label="从链接导入"
+                disabled={Boolean(busyAction)}
+                onPress={() => {
+                  setError("");
+                  setShowRemoteLink(true);
+                }}
+                style={{ ...box, ...row, minHeight: 44, justifyContent: "center", gap: 7 }}
+              >
+                <ExternalLink size={15} color={C.ink} />
+                <T size={14} w="700">从链接导入</T>
+              </Btn>
+            )}
+          </>
         ) : (
           <View
             style={{

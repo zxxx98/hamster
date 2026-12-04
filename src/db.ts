@@ -610,6 +610,24 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
       return { items, spaces, presetTags, assets, unitLayouts };
     },
 
+    async loadBackupSnapshot() {
+      const db = await getDb();
+      let snapshot!: {
+        items: Item[];
+        spaces: SpaceRecord[];
+        presetTags: PresetTagRecord[];
+        unitLayouts: UnitLayoutRecord[];
+      };
+      await db.withTransactionAsync(async (tx) => {
+        const items = await fetchAllItems(tx);
+        const spaces = await fetchAllSpaces(tx);
+        const presetTags = await fetchAllPresetTags(tx);
+        const unitLayouts = await fetchAllUnitLayouts(tx);
+        snapshot = { items, spaces, presetTags, unitLayouts };
+      });
+      return snapshot;
+    },
+
     async upsertItem(item: Item): Promise<void> {
       const db = await getDb();
       await writeItemRow(db, { ...item, dirty: true }, true);
@@ -1724,6 +1742,7 @@ async function openExpoAdapter(): Promise<SqliteAdapter> {
 const defaultRepo = createDbRepo(openExpoAdapter);
 
 export const loadAllData = defaultRepo.loadAllData;
+export const loadBackupSnapshot = defaultRepo.loadBackupSnapshot;
 export const upsertItem = defaultRepo.upsertItem;
 export const saveSpacesWithRenames = defaultRepo.saveSpacesWithRenames;
 export const addUnitToSpace = defaultRepo.addUnitToSpace;

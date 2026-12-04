@@ -119,6 +119,7 @@ import {
 } from "./device";
 import {
   loadAllData,
+  loadBackupSnapshot,
   upsertItem,
   saveSpacesWithRenames,
   savePresetTagsWithOps,
@@ -129,6 +130,11 @@ import {
   swapZoneItems,
   moveGroupItems,
 } from "./db";
+import { getRemoteBackupStatus, requestRemoteBackup } from "./remoteBackup";
+import {
+  defaultRemoteBackupConfig,
+  readRemoteBackupConfig,
+} from "./remoteBackupConfig";
 import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
 import { identify, recognizeUnitLayout, suggestItemNote } from "./sync";
 import { matchesItemQuery, noteSnippet, quickSymptoms } from "./search";
@@ -619,6 +625,7 @@ export default function App({
     [presetTags, setPresetTags] = useState<PresetTagRecord[]>([]),
     [unitLayouts, setUnitLayouts] = useState<UnitLayoutRecord[]>([]),
     [s, setS] = useState<Settings>(defaults),
+    [remoteBackup, setRemoteBackup] = useState(defaultRemoteBackupConfig),
     [ready, setReady] = useState(false),
     [initError, setInitError] = useState(""),
     [retry, setRetry] = useState(0);
@@ -701,6 +708,7 @@ export default function App({
   const itemsRef = useRef(items),
     draftRef = useRef(draft),
     settingsRef = useRef(s),
+    remoteBackupRef = useRef(remoteBackup),
     tabRef = useRef(tab),
     mainTabRef = useRef<MainTab>("home"),
     shownAlertsRef = useRef(shownAlerts),
@@ -714,6 +722,7 @@ export default function App({
   itemsRef.current = items;
   draftRef.current = draft;
   settingsRef.current = s;
+  remoteBackupRef.current = remoteBackup;
   tabRef.current = tab;
   shownAlertsRef.current = shownAlerts;
   purchaseStepRef.current = purchaseStep;
@@ -766,15 +775,17 @@ export default function App({
     let live = true;
     async function load() {
       try {
-        const [dbData, settings] = await Promise.all([
+        const [dbData, settings, backupConfig] = await Promise.all([
           loadAllData(),
           readSettings(),
+          readRemoteBackupConfig().catch(() => defaultRemoteBackupConfig),
         ]);
         if (live) {
           setItems(dbData.items);
           setSpaces(dbData.spaces);
           setPresetTags(dbData.presetTags);
           setUnitLayouts(dbData.unitLayouts);
+          setRemoteBackup(backupConfig);
           if (settings) {
             try {
               setS(sanitizeSettings(JSON.parse(settings)));
@@ -797,6 +808,20 @@ export default function App({
       live = false;
     };
   }, [retry]);
+  useEffect(() => {
+    if (!ready) return;
+    void getRemoteBackupStatus().catch(() => {});
+    function backupOnOpen() {
+      void requestRemoteBackup(remoteBackupRef.current, true, () =>
+        runSerialized(loadBackupSnapshot),
+      ).catch(() => {});
+    }
+    if (AppState.currentState === "active") backupOnOpen();
+    const listener = AppState.addEventListener("change", (state) => {
+      if (state === "active") backupOnOpen();
+    });
+    return () => listener.remove();
+  }, [ready, runSerialized]);
   useEffect(() => {
     if (!ready || autoCheckRanRef.current) return;
     autoCheckRanRef.current = true;
@@ -2497,6 +2522,13 @@ export default function App({
                   spaces={spaces}
                   presetTags={presetTags}
                   unitLayouts={unitLayouts}
+                  remoteBackup={remoteBackup}
+                  onRemoteBackupChange={setRemoteBackup}
+                  onRunRemoteBackup={() =>
+                    requestRemoteBackup(remoteBackup, false, () =>
+                      runSerialized(loadBackupSnapshot),
+                    )
+                  }
                   onExportZip={async () => {
                     const prepared = await runSerialized(() =>
                       prepareBackupZip(),
