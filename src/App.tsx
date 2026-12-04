@@ -81,7 +81,6 @@ import {
   getItemTags,
   type TagOp,
   type ServiceId,
-  type UnitRenameOp,
   hasDomesticBarcodeConfig,
   sanitizeBarcodeSettings,
   sanitizeSettings,
@@ -1766,24 +1765,29 @@ export default function App({
                       openTemplates,
                     })
                   }
-                  onAddUnit={(unitName, openLayout) => {
-                    writes.current = writes.current
-                      .then(() => addUnitToSpace(drillRoom, unitName))
-                      .then((res) => {
-                        setItems(res.items);
-                        setSpaces(res.spaces);
-                        setUnitLayouts(res.unitLayouts);
-                        if (openLayout) {
-                          setCanvasTarget({
-                            room: drillRoom,
-                            unit: unitName,
-                            openTemplates: true,
-                          });
-                        } else {
-                          message("单元已添加");
-                        }
-                      })
-                      .catch(() => message("添加单元失败，请检查设备存储空间"));
+                  onAddUnit={async (unitName, openLayout) => {
+                    const res = await runSerialized(() =>
+                      addUnitToSpace(drillRoom, unitName),
+                    );
+                    setItems(res.items);
+                    setSpaces(res.spaces);
+                    setUnitLayouts(res.unitLayouts);
+                    const currentRoom = spaceDrillRef.current;
+                    if (
+                      openLayout &&
+                      tabRef.current === "spaces" &&
+                      currentRoom?.room === drillRoom &&
+                      currentRoom.unit === undefined &&
+                      !currentRoom.pending
+                    ) {
+                      setCanvasTarget({
+                        room: drillRoom,
+                        unit: unitName,
+                        openTemplates: true,
+                      });
+                    } else {
+                      message("单元已添加");
+                    }
                   }}
                 />
               ) : (
@@ -2356,37 +2360,31 @@ export default function App({
                       openTemplates,
                     });
                   }}
-                  onSave={(
-                    nextSpacePlaces,
-                    renames,
-                    unitRenames: UnitRenameOp[],
-                  ) => {
-                    const resolveRoom = (r: string) => {
-                      let cur = r;
-                      for (const [from, to] of renames) {
-                        if (cur === from) cur = to;
-                      }
-                      return cur;
-                    };
-                    if (renames.length && room !== "全部") {
-                      setRoom(resolveRoom(room));
+                  onSave={async (nextSpacePlaces, renames, unitRenames, layoutTarget) => {
+                    Keyboard.dismiss();
+                    const res = await runSerialized(() =>
+                      saveSpacesWithRenames(nextSpacePlaces, renames, unitRenames),
+                    );
+                    setItems(res.items);
+                    setSpaces(res.spaces);
+                    setUnitLayouts(res.unitLayouts);
+                    if (renames.length) {
+                      setRoom((currentRoom) =>
+                        currentRoom === "全部"
+                          ? currentRoom
+                          : renames.reduce(
+                              (name, [from, to]) => (name === from ? to : name),
+                              currentRoom,
+                            ),
+                      );
                     }
-                    writes.current = writes.current
-                      .then(() =>
-                        saveSpacesWithRenames(
-                          nextSpacePlaces,
-                          renames,
-                          unitRenames,
-                        ),
-                      )
-                      .then((res) => {
-                        setItems(res.items);
-                        setSpaces(res.spaces);
-                        setUnitLayouts(res.unitLayouts);
-                        close();
-                        message("空间与单元已保存");
-                      })
-                      .catch(() => message("空间配置保存失败，请检查设备存储空间"));
+                    if (modalRef.current !== "spaces") return;
+                    if (layoutTarget) {
+                      setCanvasTarget({ ...layoutTarget, openTemplates: true });
+                    } else {
+                      close();
+                      message("空间与单元已保存");
+                    }
                   }}
                 />
               )}

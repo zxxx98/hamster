@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Keyboard, ScrollView, View } from "react-native";
 import {
   Archive,
   ArrowLeft,
@@ -120,11 +120,13 @@ export function RoomUnitsView({
   onOpenAllRoomItems: () => void;
   onOpenUnit: (unitName: string) => void;
   onOpenUnitEditor: (unitName: string, openTemplates?: boolean) => void;
-  onAddUnit: (unitName: string, openLayout: boolean) => void;
+  onAddUnit: (unitName: string, openLayout: boolean) => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
   const [newUnitName, setNewUnitName] = useState("");
   const [addError, setAddError] = useState("");
+  const [savingUnit, setSavingUnit] = useState(false);
+  const savingUnitRef = useRef(false);
 
   const roomItems = useMemo(
     () => items.filter((i) => i.room === room),
@@ -169,7 +171,8 @@ export function RoomUnitsView({
     { kind: "add" as const },
   ];
 
-  function submitAdd(openLayout: boolean) {
+  async function submitAdd(openLayout: boolean) {
+    if (savingUnitRef.current) return;
     const clean = newUnitName.trim();
     if (!clean) {
       setAddError("请输入单元名称");
@@ -180,9 +183,19 @@ export function RoomUnitsView({
       return;
     }
     setAddError("");
-    setNewUnitName("");
-    setAdding(false);
-    onAddUnit(clean, openLayout);
+    savingUnitRef.current = true;
+    setSavingUnit(true);
+    Keyboard.dismiss();
+    try {
+      await onAddUnit(clean, openLayout);
+      setNewUnitName("");
+      setAdding(false);
+    } catch {
+      setAddError("单元保存失败，请重试");
+    } finally {
+      savingUnitRef.current = false;
+      setSavingUnit(false);
+    }
   }
 
   return (
@@ -235,6 +248,7 @@ export function RoomUnitsView({
 
       {adding && (
         <View
+          pointerEvents={savingUnit ? "none" : "auto"}
           style={{
             ...box,
             backgroundColor: C.white,
@@ -273,7 +287,8 @@ export function RoomUnitsView({
           <View style={[row, { gap: 8 }]}>
             <Btn
               label="仅添加单元"
-              onPress={() => submitAdd(false)}
+              disabled={savingUnit}
+              onPress={() => void submitAdd(false)}
               style={{
                 ...box,
                 flex: 1,
@@ -289,7 +304,8 @@ export function RoomUnitsView({
             </Btn>
             <Btn
               label="添加并设置内部布局"
-              onPress={() => submitAdd(true)}
+              disabled={savingUnit}
+              onPress={() => void submitAdd(true)}
               style={{
                 ...box,
                 flex: 1.4,

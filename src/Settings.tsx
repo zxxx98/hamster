@@ -424,7 +424,8 @@ export function SpaceConfig({
     next: Record<string, string[]>,
     renames: [string, string][],
     unitRenames: UnitRenameOp[],
-  ) => void;
+    layoutTarget?: { room: string; unit: string },
+  ) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<Record<string, string[]>>(() =>
     Object.fromEntries(
@@ -442,6 +443,8 @@ export function SpaceConfig({
   const [renames, setRenames] = useState<[string, string][]>([]);
   const [unitRenames, setUnitRenames] = useState<UnitRenameOp[]>([]);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const layoutKeys = useMemo(() => {
     const set = new Set<string>();
@@ -516,15 +519,39 @@ export function SpaceConfig({
     setRenaming(false);
   }
 
-  function addPlace() {
+  async function saveConfig(
+    next = draft,
+    layoutTarget?: { room: string; unit: string },
+  ) {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(next, renames, unitRenames, layoutTarget);
+      if (layoutTarget) {
+        setRenames([]);
+        setUnitRenames([]);
+      }
+    } catch {
+      setError("空间配置保存失败，请重试");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  function addPlace(openLayout = false) {
     if (!active) return;
     const place = newPlace.trim();
     if (!place) return setError("请输入收纳单元名称");
     const list = draft[active] || [];
     if (list.includes(place)) return setError("该单元已存在于当前空间");
     setError("");
-    setDraft((prev) => ({ ...prev, [active]: [...(prev[active] || []), place] }));
+    const next = { ...draft, [active]: [...list, place] };
+    setDraft(next);
     setNewPlace("");
+    if (openLayout) void saveConfig(next, { room: active, unit: place });
   }
 
   function confirmUnitRename() {
@@ -566,7 +593,7 @@ export function SpaceConfig({
   const origActiveRoom = resolveOriginalRoom(active);
 
   return (
-    <View style={{ gap: 15 }}>
+    <View style={{ gap: 15 }} pointerEvents={saving ? "none" : "auto"}>
       <T style={ss.hint}>
         配置收纳空间及每个空间下的收纳单元，可为衣柜、书柜、洞洞板等设置内部区域图。
       </T>
@@ -712,11 +739,11 @@ export function SpaceConfig({
                   const hasLayout = layoutKeys.has(
                     unitKey(origActiveRoom, origUnit),
                   );
-                  const canOpenLayout =
-                    Boolean(onEditUnitLayout) &&
-                    renames.length === 0 &&
-                    unitRenames.length === 0 &&
-                    (spacePlaces[active] || []).includes(p);
+                  const needsSave =
+                    renames.length > 0 ||
+                    unitRenames.length > 0 ||
+                    !(spacePlaces[active] || []).includes(p);
+                  const layoutAction = hasLayout ? "编布局" : "设布局";
                   return (
                     <View
                       key={p}
@@ -758,16 +785,17 @@ export function SpaceConfig({
                         )}
                       </View>
                       <View style={[row, { gap: 6, flexShrink: 0 }]}>
-                        {canOpenLayout && (
+                        {onEditUnitLayout && (
                           <Btn
-                            label={(hasLayout ? "编辑" : "设置") + p + "区域图"}
-                            onPress={() =>
-                              onEditUnitLayout?.(
-                                origActiveRoom,
-                                origUnit,
-                                !hasLayout,
-                              )
-                            }
+                            label={`${needsSave ? "保存空间配置并" : ""}${hasLayout ? "编辑" : "设置"}${p}区域图`}
+                            disabled={saving}
+                            onPress={() => {
+                              if (needsSave) {
+                                void saveConfig(draft, { room: active, unit: p });
+                              } else {
+                                onEditUnitLayout(active, p, !hasLayout);
+                              }
+                            }}
                             style={{
                               borderRadius: 10,
                               borderWidth: 1,
@@ -781,7 +809,7 @@ export function SpaceConfig({
                           >
                             <LayoutGrid size={11} color={C.ink} />
                             <T size={11} w="600">
-                              {hasLayout ? "编布局" : "设布局"}
+                              {needsSave ? `保存并${layoutAction}` : layoutAction}
                             </T>
                           </Btn>
                         )}
@@ -855,7 +883,8 @@ export function SpaceConfig({
             />
             <Btn
               label="添加收纳单元"
-              onPress={addPlace}
+              disabled={saving}
+              onPress={() => addPlace()}
               style={{
                 ...box,
                 minHeight: 44,
@@ -870,6 +899,22 @@ export function SpaceConfig({
               </T>
             </Btn>
           </View>
+          {onEditUnitLayout && !!newPlace.trim() && (
+            <Btn
+              label="添加单元、保存空间配置并设置布局"
+              onPress={() => addPlace(true)}
+              disabled={saving}
+              style={{
+                ...box,
+                minHeight: 44,
+                backgroundColor: C.yellow,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <T size={14} w="800">保存配置并设布局</T>
+            </Btn>
+          )}
         </View>
       )}
 
@@ -880,7 +925,8 @@ export function SpaceConfig({
       )}
       <Primary
         label="保存空间配置"
-        onPress={() => onSave(draft, renames, unitRenames)}
+        loading={saving}
+        onPress={() => void saveConfig()}
       />
     </View>
   );
