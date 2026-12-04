@@ -26,13 +26,14 @@ import {
 } from "./model";
 import {
   UnitLayoutRecord,
+  getLayoutAssetId,
   sanitizeUnitLayoutRecord,
   unitKey,
 } from "./unitLayout";
 import { LayoutConflictSummary, planBackupLayoutMerge } from "./backupLayoutMerge";
 
 export const BACKUP_FORMAT = "wubu-backup";
-export const BACKUP_VERSION = 2;
+export const BACKUP_VERSION = 3;
 export const MAX_BACKUP_BYTES = 50 * 1024 * 1024;
 export const MAX_BACKUP_ITEMS = 20000;
 export const MAX_BACKUP_ASSETS = 2000;
@@ -234,7 +235,9 @@ export function buildBackupPayload(input: {
 
   return {
     format: BACKUP_FORMAT,
-    version: BACKUP_VERSION,
+    version: liveLayouts.some((record) => record.layout.mode === "photo")
+      ? BACKUP_VERSION
+      : 2,
     appVersion: input.appVersion,
     exportedAt: input.exportedAt ?? new Date().toISOString(),
     items: liveItems,
@@ -430,9 +433,6 @@ export function parseBackupJson(rawText: string): ParsedBackup {
     throw Error(
       `该备份由更新版本的屋簿导出（格式 v${parsed.version}），请先更新应用后再导入`,
     );
-  }
-  if (parsed.version !== 1 && parsed.version !== 2) {
-    throw Error("压缩包内的 backup.json 格式无效，请选择屋簿导出的备份压缩包");
   }
   if (!Array.isArray(parsed.items)) {
     throw Error("压缩包内 backup.json 缺少物品清单数据，无法导入");
@@ -682,6 +682,24 @@ export function planImport(
   };
 }
 
+export function collectReferencedAssetIds(
+  items: readonly Item[],
+  unitLayouts: readonly UnitLayoutRecord[] = [],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (!item.deleted && isValidAssetId(item.imageAssetId)) {
+      ids.add(item.imageAssetId);
+    }
+  }
+  for (const record of unitLayouts) {
+    if (record.deleted) continue;
+    const assetId = getLayoutAssetId(record.layout);
+    if (assetId) ids.add(assetId);
+  }
+  return ids;
+}
+
 export function buildBackupZip(input: {
   items: Item[];
   spaces: SpaceRecord[];
@@ -704,8 +722,9 @@ export function buildBackupZip(input: {
     "backup.json": [strToU8(jsonText), { level: 6 }],
   };
 
-  const referencedIds = new Set(
-    payload.items.map((i) => i.imageAssetId).filter(Boolean),
+  const referencedIds = collectReferencedAssetIds(
+    payload.items,
+    payload.unitLayouts,
   );
   let assetCount = 0;
   for (const assetId of referencedIds) {
@@ -846,8 +865,9 @@ export function parseBackupZip(zipBytes: Uint8Array): ParsedBackup {
   }
 
   const backup = parseBackupJson(strFromU8(jsonEntryBytes));
-  const referencedAssetIds = new Set(
-    backup.items.map((i) => i.imageAssetId).filter(Boolean),
+  const referencedAssetIds = collectReferencedAssetIds(
+    backup.items,
+    backup.unitLayouts,
   );
 
   const underPrefix = new Map<string, { ext: string; bytes: Uint8Array }>();

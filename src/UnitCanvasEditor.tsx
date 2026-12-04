@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Image,
   Keyboard,
   Pressable,
   ScrollView,
@@ -8,27 +9,36 @@ import {
   useWindowDimensions,
 } from "react-native";
 import {
+  Camera,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Columns2,
   Combine,
   Copy,
   Grid2x2,
+  ImagePlus,
   LayoutTemplate,
   Plus,
   Redo2,
   Rows2,
   Ruler,
+  Sparkles,
   Trash2,
   Undo2,
   X,
 } from "lucide-react-native";
+import { assetLocalUri } from "./assets";
+import { pickLayoutPhoto, pickPhoto } from "./device";
 import { Item } from "./model";
 import {
   ASPECT_PRESETS,
   BOARD_STYLE_LABELS,
   BoardLayout,
   BoardStyle,
+  MAX_BOARD_ZONES,
+  MAX_PARTITION_ZONES,
+  MAX_PHOTO_ZONES,
   MAX_ZONE_NAME_LENGTH,
   PARTITION_STYLE_LABELS,
   PartitionLayout,
@@ -37,28 +47,34 @@ import {
   UnitLayoutRecord,
   UnitLayoutSpec,
   addBoardZone,
+  addPhotoZone,
+  aspectFromImageDimensions,
   canMergePartitionZone,
   computeLayoutItemReconciliation,
   countPartitionZones,
+  createPhotoLayout,
   deleteBoardZone,
   deletePartitionZone,
+  deletePhotoZone,
   duplicateBoardZone,
+  duplicatePhotoZone,
   formatAspectLabel,
   formatCmSummary,
   instantiateTemplate,
   makeLayoutId,
   mergePartitionZone,
   moveBoardZone,
+  movePhotoZone,
   normalizeZoneName,
   parseCmInput,
   renameZone,
+  replacePhotoBackground,
   resizeBoardZone,
   resizePartitionSplit,
+  resizePhotoZone,
   resolveUnitZones,
   splitPartitionZone,
   updateZoneStyle,
-  MAX_BOARD_ZONES,
-  MAX_PARTITION_ZONES,
 } from "./unitLayout";
 import { UnitDiagram } from "./UnitDiagram";
 import { KeyboardLift } from "./KeyboardAvoid";
@@ -78,10 +94,18 @@ type DraftState = {
 type ActiveSheet =
   | null
   | "templates"
+  | "aiScan"
+  | "replacePhoto"
   | "size"
   | "divide"
   | "confirmOrphans"
   | "confirmDeleteLayout";
+
+type PhotoAssetChoice = {
+  assetId: string;
+  width: number;
+  height: number;
+};
 
 const MAX_UNDO = 30;
 const TEMPLATE_PREVIEWS: Record<string, UnitLayoutSpec> = Object.fromEntries(
@@ -127,12 +151,34 @@ function initialDraft(existing?: UnitLayoutRecord): DraftState {
   };
 }
 
+function draftWithPhoto(draft: DraftState, photo: PhotoAssetChoice): DraftState {
+  const { assetId, width, height } = photo;
+  const next = { ...draft, ...aspectFromImageDimensions(width, height) };
+  if (draft.layout.mode === "photo") {
+    if (draft.layout.imageAssetId === assetId) return draft;
+    return {
+      ...next,
+      layout: replacePhotoBackground(draft.layout, assetId, width, height),
+    };
+  }
+  return {
+    ...next,
+    layout: createPhotoLayout(assetId, width, height),
+    templateId: undefined,
+    selectedZoneId: "",
+    mergeMap: {},
+  };
+}
+
 export function UnitCanvasEditor({
   room,
   unitName,
   existing,
   unitItems,
   initialOpenTemplates = false,
+  aiConfigured = false,
+  onRecognizeLayout,
+  onOpenAIConfig,
   onCancel,
   onSave,
   onDeleteLayout,
@@ -142,6 +188,18 @@ export function UnitCanvasEditor({
   existing?: UnitLayoutRecord;
   unitItems: Item[];
   initialOpenTemplates?: boolean;
+  aiConfigured?: boolean;
+  onRecognizeLayout?: (
+    photo: { base64: string; mime: string },
+    modeHint: "auto" | "partition" | "board",
+    signal: AbortSignal,
+  ) => Promise<{
+    layout: UnitLayoutSpec;
+    aspectW: number;
+    aspectH: number;
+    summary: string;
+  }>;
+  onOpenAIConfig?: () => void;
   onCancel: () => void;
   onSave: (
     record: UnitLayoutRecord,
@@ -165,8 +223,36 @@ export function UnitCanvasEditor({
   const renameBaseRef = useRef<DraftState | null>(null);
   const dragSnapshotRef = useRef<DraftState | null>(null);
 
+  // AI scan state
+  const [aiModeHint, setAiModeHint] = useState<"auto" | "partition" | "board">(
+    "auto",
+  );
+  const [aiPhoto, setAiPhoto] = useState<{ base64: string; mime: string } | null>(
+    null,
+  );
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiErr, setAiErr] = useState("");
+  const [aiResult, setAiResult] = useState<{
+    layout: UnitLayoutSpec;
+    aspectW: number;
+    aspectH: number;
+    summary: string;
+  } | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const aiSessionRef = useRef(0);
+  const aiBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      aiAbortRef.current?.abort();
+    };
+  }, []);
+
   // Template picker state
-  const [tplMode, setTplMode] = useState<"partition" | "board">(() =>
+  const [tplMode, setTplMode] = useState<"partition" | "board" | "photo">(() =>
     draft.layout.mode,
   );
   const [tplSelectedId, setTplSelectedId] = useState<string>(
@@ -183,6 +269,21 @@ export function UnitCanvasEditor({
   const [tplHeightCm, setTplHeightCm] = useState(
     draft.heightCm ? String(draft.heightCm) : "",
   );
+  const [tplPhotoAsset, setTplPhotoAsset] = useState<PhotoAssetChoice | null>(
+    () =>
+      draft.layout.mode === "photo"
+        ? {
+            assetId: draft.layout.imageAssetId,
+            width: draft.layout.imageWidth ?? draft.aspectW * 100,
+            height: draft.layout.imageHeight ?? draft.aspectH * 100,
+          }
+        : null,
+  );
+  const [tplPhotoBusy, setTplPhotoBusy] = useState(false);
+  const [tplPhotoErr, setTplPhotoErr] = useState("");
+  const [replacePhotoBusy, setReplacePhotoBusy] = useState(false);
+  const [replacePhotoErr, setReplacePhotoErr] = useState("");
+  const photoPickBusyRef = useRef(false);
 
   // Size sheet state
   const [sizeAspectW, setSizeAspectW] = useState(draft.aspectW);
@@ -384,13 +485,18 @@ export function UnitCanvasEditor({
     );
   }
 
-  function handleDuplicateBoardZone() {
+  function handleAddPhotoZone(rect?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }) {
     Keyboard.dismiss();
     const settled = commitPendingRename();
-    if (settled.layout.mode !== "board" || !selectedZone) return;
-    const res = duplicateBoardZone(settled.layout, selectedZone.id);
+    if (settled.layout.mode !== "photo") return;
+    const res = addPhotoZone(settled.layout, rect);
     if (!res.addedId) {
-      setError(`洞洞板最多添加 ${MAX_BOARD_ZONES} 个区域`);
+      setError(`实拍底图最多添加 ${MAX_PHOTO_ZONES} 个区域`);
       return;
     }
     commitDraft(
@@ -399,11 +505,46 @@ export function UnitCanvasEditor({
     );
   }
 
-  function handleDeleteBoardZone() {
+  function handleDuplicateFreeformZone() {
     Keyboard.dismiss();
     const settled = commitPendingRename();
-    if (settled.layout.mode !== "board" || !selectedZone) return;
-    const nextLayout = deleteBoardZone(settled.layout, selectedZone.id);
+    if (!selectedZone) return;
+    if (settled.layout.mode === "board") {
+      const res = duplicateBoardZone(settled.layout, selectedZone.id);
+      if (!res.addedId) {
+        setError(`洞洞板最多添加 ${MAX_BOARD_ZONES} 个区域`);
+        return;
+      }
+      commitDraft(
+        { ...settled, layout: res.layout, selectedZoneId: res.addedId },
+        settled,
+      );
+      return;
+    }
+    if (settled.layout.mode === "photo") {
+      const res = duplicatePhotoZone(settled.layout, selectedZone.id);
+      if (!res.addedId) {
+        setError(`实拍底图最多添加 ${MAX_PHOTO_ZONES} 个区域`);
+        return;
+      }
+      commitDraft(
+        { ...settled, layout: res.layout, selectedZoneId: res.addedId },
+        settled,
+      );
+    }
+  }
+
+  function handleDeleteFreeformZone() {
+    Keyboard.dismiss();
+    const settled = commitPendingRename();
+    if (!selectedZone) return;
+    if (settled.layout.mode !== "board" && settled.layout.mode !== "photo") {
+      return;
+    }
+    const nextLayout =
+      settled.layout.mode === "board"
+        ? deleteBoardZone(settled.layout, selectedZone.id)
+        : deletePhotoZone(settled.layout, selectedZone.id);
     const nextSelected = nextLayout.zones[0]?.id || "";
     commitDraft(
       { ...settled, layout: nextLayout, selectedZoneId: nextSelected },
@@ -433,22 +574,32 @@ export function UnitCanvasEditor({
 
   function handleMoveBoardZone(zoneId: string, x: number, y: number) {
     setDraft((cur) => {
-      if (cur.layout.mode !== "board") return cur;
+      if (cur.layout.mode !== "board" && cur.layout.mode !== "photo") {
+        return cur;
+      }
       if (!dragSnapshotRef.current) {
         dragSnapshotRef.current = cloneDraft(cur);
       }
-      const nextLayout = moveBoardZone(cur.layout, zoneId, x, y);
+      const nextLayout =
+        cur.layout.mode === "board"
+          ? moveBoardZone(cur.layout, zoneId, x, y)
+          : movePhotoZone(cur.layout, zoneId, x, y);
       return { ...cur, layout: nextLayout, selectedZoneId: zoneId };
     });
   }
 
   function handleResizeBoardZone(zoneId: string, w: number, h: number) {
     setDraft((cur) => {
-      if (cur.layout.mode !== "board") return cur;
+      if (cur.layout.mode !== "board" && cur.layout.mode !== "photo") {
+        return cur;
+      }
       if (!dragSnapshotRef.current) {
         dragSnapshotRef.current = cloneDraft(cur);
       }
-      const nextLayout = resizeBoardZone(cur.layout, zoneId, w, h);
+      const nextLayout =
+        cur.layout.mode === "board"
+          ? resizeBoardZone(cur.layout, zoneId, w, h)
+          : resizePhotoZone(cur.layout, zoneId, w, h);
       return { ...cur, layout: nextLayout, selectedZoneId: zoneId };
     });
   }
@@ -466,6 +617,16 @@ export function UnitCanvasEditor({
     Keyboard.dismiss();
     const settled = commitPendingRename();
     setTplMode(settled.layout.mode);
+    setTplPhotoErr("");
+    if (settled.layout.mode === "photo") {
+      setTplPhotoAsset({
+        assetId: settled.layout.imageAssetId,
+        width: settled.layout.imageWidth ?? settled.aspectW * 100,
+        height: settled.layout.imageHeight ?? settled.aspectH * 100,
+      });
+    } else {
+      setTplPhotoAsset(null);
+    }
     const matched = UNIT_TEMPLATES.find((t) => t.id === settled.templateId);
     const fallback =
       UNIT_TEMPLATES.find((t) => t.mode === settled.layout.mode) ||
@@ -479,6 +640,65 @@ export function UnitCanvasEditor({
     setActiveSheet("templates");
   }
 
+  function openReplacePhotoSheet() {
+    Keyboard.dismiss();
+    commitPendingRename();
+    setReplacePhotoErr("");
+    setActiveSheet("replacePhoto");
+  }
+
+  async function chooseTemplatePhoto(camera: boolean) {
+    if (photoPickBusyRef.current) return;
+    photoPickBusyRef.current = true;
+    setTplPhotoBusy(true);
+    setTplPhotoErr("");
+    try {
+      const picked = await pickLayoutPhoto(camera);
+      if (picked && mountedRef.current) {
+        const dims = aspectFromImageDimensions(picked.width, picked.height);
+        setTplPhotoAsset(picked);
+        setTplAspectW(dims.aspectW);
+        setTplAspectH(dims.aspectH);
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        setTplPhotoErr(e instanceof Error ? e.message : "读取照片失败");
+      }
+    } finally {
+      photoPickBusyRef.current = false;
+      if (mountedRef.current) {
+        setTplPhotoBusy(false);
+      }
+    }
+  }
+
+  async function handleReplacePhoto(camera: boolean) {
+    if (photoPickBusyRef.current) return;
+    photoPickBusyRef.current = true;
+    setReplacePhotoBusy(true);
+    setReplacePhotoErr("");
+    try {
+      const picked = await pickLayoutPhoto(camera);
+      if (picked && mountedRef.current) {
+        const cur = draftRef.current;
+        if (cur.layout.mode === "photo") {
+          const next = draftWithPhoto(cur, picked);
+          if (next !== cur) commitDraft(next, cur);
+          setActiveSheet(null);
+        }
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        setReplacePhotoErr(e instanceof Error ? e.message : "更换底图失败");
+      }
+    } finally {
+      photoPickBusyRef.current = false;
+      if (mountedRef.current) {
+        setReplacePhotoBusy(false);
+      }
+    }
+  }
+
   function openSizeSheet() {
     Keyboard.dismiss();
     const settled = commitPendingRename();
@@ -489,11 +709,117 @@ export function UnitCanvasEditor({
     setActiveSheet("size");
   }
 
+  function openAiScanSheet() {
+    Keyboard.dismiss();
+    commitPendingRename();
+    setAiErr("");
+    setActiveSheet("aiScan");
+  }
+
+  function closeAiScanSheet() {
+    aiAbortRef.current?.abort();
+    aiSessionRef.current++;
+    aiBusyRef.current = false;
+    setAiBusy(false);
+    setActiveSheet(null);
+  }
+
+  async function chooseAiPhoto(camera: boolean) {
+    if (aiBusyRef.current) return;
+    const token = aiSessionRef.current;
+    try {
+      setAiErr("");
+      const p = await pickPhoto(camera);
+      if (
+        p &&
+        mountedRef.current &&
+        token === aiSessionRef.current &&
+        !aiBusyRef.current
+      ) {
+        setAiPhoto(p);
+        setAiResult(null);
+      }
+    } catch (e) {
+      if (
+        mountedRef.current &&
+        token === aiSessionRef.current &&
+        !aiBusyRef.current
+      ) {
+        setAiErr(e instanceof Error ? e.message : "读取图片失败");
+      }
+    }
+  }
+
+  async function runAiLayoutRecognize() {
+    if (!aiPhoto || !onRecognizeLayout || aiBusyRef.current) return;
+    aiAbortRef.current?.abort();
+    const ac = new AbortController();
+    aiAbortRef.current = ac;
+    const token = ++aiSessionRef.current;
+    aiBusyRef.current = true;
+    setAiBusy(true);
+    setAiErr("");
+    try {
+      const res = await onRecognizeLayout(aiPhoto, aiModeHint, ac.signal);
+      if (
+        !ac.signal.aborted &&
+        mountedRef.current &&
+        token === aiSessionRef.current
+      ) {
+        setAiResult(res);
+      }
+    } catch (e) {
+      if (
+        !ac.signal.aborted &&
+        mountedRef.current &&
+        token === aiSessionRef.current
+      ) {
+        setAiErr(
+          e instanceof Error ? e.message : "识别失败，请检查网络与服务配置",
+        );
+      }
+    } finally {
+      if (mountedRef.current && token === aiSessionRef.current) {
+        aiBusyRef.current = false;
+        setAiBusy(false);
+      }
+    }
+  }
+
+  function applyAiResult() {
+    if (!aiResult) return;
+    const nextZones = resolveUnitZones(aiResult.layout);
+    commitDraft({
+      layout: aiResult.layout,
+      aspectW: aiResult.aspectW,
+      aspectH: aiResult.aspectH,
+      widthCm: draftRef.current.widthCm,
+      heightCm: draftRef.current.heightCm,
+      templateId: undefined,
+      selectedZoneId: nextZones[0]?.id || "",
+      mergeMap: {},
+    });
+    setActiveSheet(null);
+  }
+
   function applyTemplateChoice() {
-    const { template, layout } = instantiateTemplate(tplSelectedId);
-    const nextZones = resolveUnitZones(layout);
     const widthCm = parseCmInput(tplWidthCm);
     const heightCm = parseCmInput(tplHeightCm);
+    if (tplMode === "photo") {
+      if (!tplPhotoAsset) {
+        setTplPhotoErr("请先拍照或从相册选择一张底图照片");
+        return;
+      }
+      commitDraft({
+        ...draftWithPhoto(draftRef.current, tplPhotoAsset),
+        widthCm,
+        heightCm,
+      });
+      setActiveSheet(null);
+      return;
+    }
+    const { template, layout } = instantiateTemplate(tplSelectedId);
+    const nextZones = resolveUnitZones(layout);
     commitDraft({
       layout,
       aspectW: tplAspectW,
@@ -510,10 +836,11 @@ export function UnitCanvasEditor({
   function applySizeChoice() {
     const widthCm = parseCmInput(sizeWidthCm);
     const heightCm = parseCmInput(sizeHeightCm);
+    const cur = draftRef.current;
     commitDraft({
-      ...draftRef.current,
-      aspectW: sizeAspectW,
-      aspectH: sizeAspectH,
+      ...cur,
+      aspectW: cur.layout.mode === "photo" ? cur.aspectW : sizeAspectW,
+      aspectH: cur.layout.mode === "photo" ? cur.aspectH : sizeAspectH,
       widthCm,
       heightCm,
     });
@@ -541,7 +868,10 @@ export function UnitCanvasEditor({
   function handleFinishPress() {
     Keyboard.dismiss();
     const settled = commitPendingRename();
-    if (settled.layout.mode === "board" && settled.layout.zones.length === 0) {
+    if (
+      (settled.layout.mode === "board" || settled.layout.mode === "photo") &&
+      settled.layout.zones.length === 0
+    ) {
       setError("请至少保留一个区域，或点击「移除布局」恢复为普通单元");
       return;
     }
@@ -702,6 +1032,48 @@ export function UnitCanvasEditor({
               模板库
             </T>
           </Btn>
+          {!!onRecognizeLayout && (
+            <Btn
+              label="拍照识别格局"
+              onPress={openAiScanSheet}
+              style={{
+                ...box,
+                borderRadius: 16,
+                borderColor: "#b4ceb2",
+                backgroundColor: C.green,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                ...row,
+                gap: 4,
+              }}
+            >
+              <Sparkles size={13} color={C.ink} />
+              <T size={12} w="700">
+                拍照识格局
+              </T>
+            </Btn>
+          )}
+          {draft.layout.mode === "photo" && (
+            <Btn
+              label="更换实拍底图"
+              onPress={openReplacePhotoSheet}
+              style={{
+                ...box,
+                borderRadius: 16,
+                borderColor: "#d1d3c7",
+                backgroundColor: C.white,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                ...row,
+                gap: 4,
+              }}
+            >
+              <ImagePlus size={13} color={C.ink} />
+              <T size={12} w="700">
+                更换底图
+              </T>
+            </Btn>
+          )}
           <Btn
             label="调整比例与尺寸"
             onPress={openSizeSheet}
@@ -779,11 +1151,14 @@ export function UnitCanvasEditor({
             onMoveBoardZone={handleMoveBoardZone}
             onResizeBoardZone={handleResizeBoardZone}
             onBoardTransformEnd={finishDragTransform}
+            onCreatePhotoZone={(rect) => handleAddPhotoZone(rect)}
           />
           <T size={11} color={C.muted} lines={1}>
             {draft.layout.mode === "partition"
               ? "点选格子可切分或改名，拖动圆点可调比例"
-              : "点选区域可改名，拖动移位，拖右下角圆点调大小"}
+              : draft.layout.mode === "photo"
+                ? "在照片空白处拖动框选新区域，拖右下角圆点可调大小"
+                : "点选区域可改名，拖动移位，拖右下角圆点调大小"}
           </T>
         </View>
 
@@ -884,11 +1259,12 @@ export function UnitCanvasEditor({
                     color: C.ink,
                   }}
                 />
-                {draft.layout.mode === "board" && (
+                {(draft.layout.mode === "board" ||
+                  draft.layout.mode === "photo") && (
                   <>
                     <Btn
                       label="复制区域"
-                      onPress={handleDuplicateBoardZone}
+                      onPress={handleDuplicateFreeformZone}
                       style={{
                         ...box,
                         borderColor: "#d1d3c7",
@@ -906,7 +1282,7 @@ export function UnitCanvasEditor({
                     </Btn>
                     <Btn
                       label="删除区域"
-                      onPress={handleDeleteBoardZone}
+                      onPress={handleDeleteFreeformZone}
                       style={{
                         ...box,
                         borderColor: "#e5c3bd",
@@ -921,48 +1297,52 @@ export function UnitCanvasEditor({
                 )}
               </View>
 
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                contentContainerStyle={{ gap: 6, paddingRight: 4 }}
-              >
-                {(draft.layout.mode === "partition"
-                  ? (Object.entries(PARTITION_STYLE_LABELS) as [
-                      PartitionStyle,
-                      string,
-                    ][])
-                  : (Object.entries(BOARD_STYLE_LABELS) as [
-                      BoardStyle,
-                      string,
-                    ][])
-                ).map(([styleKey, styleLabel]) => {
-                  const active = selectedZone.style === styleKey;
-                  return (
-                    <Btn
-                      key={styleKey}
-                      label={"样式 " + styleLabel}
-                      onPress={() => handleStyleChange(styleKey)}
-                      style={{
-                        borderRadius: 14,
-                        borderWidth: 1.2,
-                        borderColor: active ? C.ink : "#d1d3c7",
-                        backgroundColor: active ? "#fff2bf" : C.paper,
-                        paddingHorizontal: 10,
-                        paddingVertical: 5,
-                      }}
-                    >
-                      <T size={12} w={active ? "700" : "600"} color={C.ink}>
-                        {styleLabel}
-                      </T>
-                    </Btn>
-                  );
-                })}
-              </ScrollView>
+              {draft.layout.mode !== "photo" && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={{ gap: 6, paddingRight: 4 }}
+                >
+                  {(draft.layout.mode === "partition"
+                    ? (Object.entries(PARTITION_STYLE_LABELS) as [
+                        PartitionStyle,
+                        string,
+                      ][])
+                    : (Object.entries(BOARD_STYLE_LABELS) as [
+                        BoardStyle,
+                        string,
+                      ][])
+                  ).map(([styleKey, styleLabel]) => {
+                    const active = selectedZone.style === styleKey;
+                    return (
+                      <Btn
+                        key={styleKey}
+                        label={"样式 " + styleLabel}
+                        onPress={() => handleStyleChange(styleKey)}
+                        style={{
+                          borderRadius: 14,
+                          borderWidth: 1.2,
+                          borderColor: active ? C.ink : "#d1d3c7",
+                          backgroundColor: active ? "#fff2bf" : C.paper,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                        }}
+                      >
+                        <T size={12} w={active ? "700" : "600"} color={C.ink}>
+                          {styleLabel}
+                        </T>
+                      </Btn>
+                    );
+                  })}
+                </ScrollView>
+              )}
             </>
           ) : (
             <T size={12} color={C.muted}>
-              画布暂无区域，请点击下方按钮添加搁板、挂钩或收纳盒
+              {draft.layout.mode === "photo"
+                ? "在照片空白处拖动即可画框，或点下方「添加区域框」开始标注"
+                : "画布暂无区域，请点击下方按钮添加搁板、挂钩或收纳盒"}
             </T>
           )}
 
@@ -1072,6 +1452,47 @@ export function UnitCanvasEditor({
                 <Trash2 size={14} color={C.red} />
               </Btn>
             </View>
+          ) : draft.layout.mode === "photo" ? (
+            <View style={[row, { gap: 8 }]}>
+              <Btn
+                label="添加区域框"
+                onPress={() => handleAddPhotoZone()}
+                style={{
+                  ...box,
+                  flex: 2,
+                  borderColor: C.ink,
+                  backgroundColor: "#fff4cb",
+                  paddingVertical: 10,
+                  ...row,
+                  justifyContent: "center",
+                  gap: 5,
+                }}
+              >
+                <Plus size={14} color={C.ink} />
+                <T size={13} w="800">
+                  添加区域框
+                </T>
+              </Btn>
+              <Btn
+                label="更换底图"
+                onPress={openReplacePhotoSheet}
+                style={{
+                  ...box,
+                  flex: 1,
+                  borderColor: "#d1d3c7",
+                  backgroundColor: C.paper,
+                  paddingVertical: 10,
+                  ...row,
+                  justifyContent: "center",
+                  gap: 5,
+                }}
+              >
+                <ImagePlus size={14} color={C.ink} />
+                <T size={12} w="700">
+                  更换底图
+                </T>
+              </Btn>
+            </View>
           ) : (
             <View style={[row, { gap: 6 }]}>
               {(
@@ -1163,6 +1584,47 @@ export function UnitCanvasEditor({
                 gap: 14,
               }}
             >
+              {!!onRecognizeLayout && (
+                <Btn
+                  label="拍照自动识别格局"
+                  onPress={openAiScanSheet}
+                  style={{
+                    ...box,
+                    borderColor: "#9fc19d",
+                    backgroundColor: C.green,
+                    padding: 12,
+                    ...between,
+                    gap: 10,
+                  }}
+                >
+                  <View style={[row, { gap: 10, flex: 1, minWidth: 0 }]}>
+                    <View
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: 10,
+                        backgroundColor: C.white,
+                        borderWidth: 1.2,
+                        borderColor: C.line,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Sparkles size={17} color={C.ink} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <T size={13} w="800">
+                        拍照自动识别格局
+                      </T>
+                      <T size={11} color={C.muted} lines={1}>
+                        拍下柜体或洞洞板正面照，自动生成可编辑草稿
+                      </T>
+                    </View>
+                  </View>
+                  <ChevronRight size={16} color={C.ink} />
+                </Btn>
+              )}
               <View
                 style={{
                   ...box,
@@ -1176,8 +1638,9 @@ export function UnitCanvasEditor({
               >
                 {(
                   [
-                    ["partition", "隔间柜体（衣柜/书柜）"],
-                    ["board", "开放洞洞板"],
+                    ["partition", "隔间柜体"],
+                    ["board", "洞洞板"],
+                    ["photo", "实拍底图"],
                   ] as const
                 ).map(([m, label]) => {
                   const active = tplMode === m;
@@ -1187,6 +1650,21 @@ export function UnitCanvasEditor({
                       label={label}
                       onPress={() => {
                         setTplMode(m);
+                        setTplPhotoErr("");
+                        if (m === "photo") {
+                          const cur = draftRef.current;
+                          if (cur.layout.mode === "photo") {
+                            setTplPhotoAsset({
+                              assetId: cur.layout.imageAssetId,
+                              width: cur.layout.imageWidth ?? cur.aspectW * 100,
+                              height:
+                                cur.layout.imageHeight ?? cur.aspectH * 100,
+                            });
+                            setTplAspectW(cur.aspectW);
+                            setTplAspectH(cur.aspectH);
+                          }
+                          return;
+                        }
                         const first = UNIT_TEMPLATES.find((t) => t.mode === m);
                         if (first) {
                           setTplSelectedId(first.id);
@@ -1214,95 +1692,228 @@ export function UnitCanvasEditor({
                 })}
               </View>
 
-              <View style={{ gap: 10 }}>
-                {Array.from(
-                  { length: Math.ceil(modeTemplates.length / 3) },
-                  (_, rIdx) => {
-                    const chunk = modeTemplates.slice(rIdx * 3, rIdx * 3 + 3);
-                    const cardW = Math.floor((frameWidth - 40 - 16) / 3);
+              {tplMode === "photo" ? (
+                <View style={{ gap: 12 }}>
+                  <T size={12} color={C.muted} style={{ lineHeight: 19 }}>
+                    拍一张柜格、桌面、抽屉或洞洞板的正面实拍图作底图，直接在照片上拖动框出各个区域；后续也能随时更换底图并保留原有分区。
+                  </T>
+                  <View style={[row, { gap: 8 }]}>
+                    <Btn
+                      label="拍照作为底图"
+                      disabled={tplPhotoBusy}
+                      onPress={() => void chooseTemplatePhoto(true)}
+                      style={{
+                        ...box,
+                        flex: 1,
+                        borderColor: C.ink,
+                        backgroundColor: C.white,
+                        paddingVertical: 11,
+                        ...row,
+                        justifyContent: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <Camera size={16} color={C.ink} />
+                      <T size={13} w="700">
+                        拍照
+                      </T>
+                    </Btn>
+                    <Btn
+                      label="从相册选底图"
+                      disabled={tplPhotoBusy}
+                      onPress={() => void chooseTemplatePhoto(false)}
+                      style={{
+                        ...box,
+                        flex: 1,
+                        borderColor: C.ink,
+                        backgroundColor: C.white,
+                        paddingVertical: 11,
+                        ...row,
+                        justifyContent: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <ImagePlus size={16} color={C.ink} />
+                      <T size={13} w="700">
+                        从相册选
+                      </T>
+                    </Btn>
+                  </View>
+
+                  {!!tplPhotoErr && (
+                    <T size={12} color={C.red}>
+                      {tplPhotoErr}
+                    </T>
+                  )}
+
+                  {(() => {
+                    const previewUri = tplPhotoAsset
+                      ? assetLocalUri(tplPhotoAsset.assetId)
+                      : "";
+                    if (!tplPhotoAsset || !previewUri) {
+                      return (
+                        <View
+                          style={{
+                            ...box,
+                            borderStyle: "dashed",
+                            borderColor: "#c4c6b8",
+                            backgroundColor: C.white,
+                            paddingVertical: 28,
+                            paddingHorizontal: 16,
+                            alignItems: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <ImagePlus size={22} color={C.muted} />
+                          <T size={12} color={C.muted}>
+                            {tplPhotoBusy
+                              ? "正在处理照片…"
+                              : "选择照片后将按原图比例生成标注画布"}
+                          </T>
+                        </View>
+                      );
+                    }
+                    const previewW = frameWidth - 64;
+                    const previewH = Math.max(
+                      120,
+                      Math.min(
+                        220,
+                        Math.round(
+                          previewW *
+                            (tplAspectH / Math.max(1, tplAspectW)),
+                        ),
+                      ),
+                    );
                     return (
-                      <View key={rIdx} style={{ flexDirection: "row", gap: 8 }}>
-                        {chunk.map((tpl) => {
-                          const selected = tplSelectedId === tpl.id;
-                          const previewLayout = TEMPLATE_PREVIEWS[tpl.id];
-                          return (
-                            <Btn
-                              key={tpl.id}
-                              label={"模板 " + tpl.name}
-                              onPress={() => {
-                                setTplSelectedId(tpl.id);
-                                setTplAspectW(tpl.aspectW);
-                                setTplAspectH(tpl.aspectH);
-                              }}
-                              style={{
-                                ...box,
-                                flex: 1,
-                                minWidth: 0,
-                                borderColor: selected ? C.ink : "#d1d3c7",
-                                backgroundColor: selected ? "#fff4cb" : C.white,
-                                padding: 8,
-                                alignItems: "center",
-                                gap: 6,
-                              }}
-                            >
-                              <View
-                                style={{
-                                  height: 68,
-                                  justifyContent: "center",
-                                  alignItems: "center",
-                                }}
-                              >
-                                <UnitDiagram
-                                  layout={previewLayout}
-                                  aspectW={tpl.aspectW}
-                                  aspectH={tpl.aspectH}
-                                  width={Math.max(48, cardW - 20)}
-                                  maxHeight={64}
-                                  variant="mini"
-                                />
-                              </View>
-                              <T size={12} w="700" lines={1}>
-                                {tpl.name}
-                              </T>
-                            </Btn>
-                          );
-                        })}
-                        {chunk.length < 3 &&
-                          Array.from({ length: 3 - chunk.length }, (_, k) => (
-                            <View key={k} style={{ flex: 1 }} />
-                          ))}
+                      <View
+                        style={{
+                          ...box,
+                          borderColor: C.ink,
+                          backgroundColor: C.white,
+                          padding: 10,
+                          alignItems: "center",
+                          gap: 8,
+                        }}
+                      >
+                        <Image
+                          source={{ uri: previewUri }}
+                          resizeMode="contain"
+                          style={{
+                            width: "100%",
+                            height: previewH,
+                            borderRadius: 10,
+                            backgroundColor: "#EFECE0",
+                          }}
+                        />
+                        <T size={11} color={C.muted}>
+                          已按实拍比例自动匹配画面（{tplAspectW}:{tplAspectH}）
+                        </T>
                       </View>
                     );
-                  },
-                )}
-              </View>
-
-              {!!activeTemplateObj && (
-                <T size={12} color={C.muted}>
-                  {activeTemplateObj.hint}
-                </T>
-              )}
-
-              <View style={{ gap: 8 }}>
-                <T size={13} w="700">
-                  画布形态（按大致比例，不必量尺）
-                </T>
-                <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-                  {ASPECT_PRESETS.map((p) => (
-                    <Chip
-                      key={p.id}
-                      title={p.label}
-                      active={
-                        tplAspectW === p.aspectW && tplAspectH === p.aspectH
-                      }
-                      onPress={() => {
-                        setTplAspectW(p.aspectW);
-                        setTplAspectH(p.aspectH);
-                      }}
-                    />
-                  ))}
+                  })()}
                 </View>
-              </View>
+              ) : (
+                <>
+                  <View style={{ gap: 10 }}>
+                    {Array.from(
+                      { length: Math.ceil(modeTemplates.length / 3) },
+                      (_, rIdx) => {
+                        const chunk = modeTemplates.slice(
+                          rIdx * 3,
+                          rIdx * 3 + 3,
+                        );
+                        const cardW = Math.floor((frameWidth - 40 - 16) / 3);
+                        return (
+                          <View
+                            key={rIdx}
+                            style={{ flexDirection: "row", gap: 8 }}
+                          >
+                            {chunk.map((tpl) => {
+                              const selected = tplSelectedId === tpl.id;
+                              const previewLayout = TEMPLATE_PREVIEWS[tpl.id];
+                              return (
+                                <Btn
+                                  key={tpl.id}
+                                  label={"模板 " + tpl.name}
+                                  onPress={() => {
+                                    setTplSelectedId(tpl.id);
+                                    setTplAspectW(tpl.aspectW);
+                                    setTplAspectH(tpl.aspectH);
+                                  }}
+                                  style={{
+                                    ...box,
+                                    flex: 1,
+                                    minWidth: 0,
+                                    borderColor: selected ? C.ink : "#d1d3c7",
+                                    backgroundColor: selected
+                                      ? "#fff4cb"
+                                      : C.white,
+                                    padding: 8,
+                                    alignItems: "center",
+                                    gap: 6,
+                                  }}
+                                >
+                                  <View
+                                    style={{
+                                      height: 68,
+                                      justifyContent: "center",
+                                      alignItems: "center",
+                                    }}
+                                  >
+                                    <UnitDiagram
+                                      layout={previewLayout}
+                                      aspectW={tpl.aspectW}
+                                      aspectH={tpl.aspectH}
+                                      width={Math.max(48, cardW - 20)}
+                                      maxHeight={64}
+                                      variant="mini"
+                                    />
+                                  </View>
+                                  <T size={12} w="700" lines={1}>
+                                    {tpl.name}
+                                  </T>
+                                </Btn>
+                              );
+                            })}
+                            {chunk.length < 3 &&
+                              Array.from(
+                                { length: 3 - chunk.length },
+                                (_, k) => <View key={k} style={{ flex: 1 }} />,
+                              )}
+                          </View>
+                        );
+                      },
+                    )}
+                  </View>
+
+                  {!!activeTemplateObj && (
+                    <T size={12} color={C.muted}>
+                      {activeTemplateObj.hint}
+                    </T>
+                  )}
+
+                  <View style={{ gap: 8 }}>
+                    <T size={13} w="700">
+                      画布形态（按大致比例，不必量尺）
+                    </T>
+                    <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+                      {ASPECT_PRESETS.map((p) => (
+                        <Chip
+                          key={p.id}
+                          title={p.label}
+                          active={
+                            tplAspectW === p.aspectW && tplAspectH === p.aspectH
+                          }
+                          onPress={() => {
+                            setTplAspectW(p.aspectW);
+                            setTplAspectH(p.aspectH);
+                          }}
+                        />
+                      ))}
+                    </View>
+                  </View>
+                </>
+              )}
 
               <View style={{ ...box, borderColor: "#d1d3c7", backgroundColor: C.white }}>
                 <Btn
@@ -1350,7 +1961,218 @@ export function UnitCanvasEditor({
                 )}
               </View>
 
-              <Primary label="套用并进入画布" onPress={applyTemplateChoice} />
+              <Primary
+                label={
+                  tplMode === "photo" ? "使用此照片进入画布" : "套用并进入画布"
+                }
+                disabled={tplMode === "photo" && (!tplPhotoAsset || tplPhotoBusy)}
+                loading={tplMode === "photo" && tplPhotoBusy}
+                onPress={applyTemplateChoice}
+              />
+            </ScrollView>
+          </View>
+        </View>
+      )}
+
+      {/* AI Layout Scan Sheet */}
+      {activeSheet === "aiScan" && (
+        <View
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundColor: "rgba(30,34,27,0.42)",
+            justifyContent: "flex-end",
+            zIndex: 30,
+          }}
+        >
+          <Pressable
+            accessibilityLabel="关闭拍照识格局"
+            onPress={closeAiScanSheet}
+            style={{ flex: 1 }}
+          />
+          <View
+            style={{
+              maxHeight: "90%",
+              width: "100%",
+              maxWidth: 496,
+              alignSelf: "center",
+              backgroundColor: C.paper,
+              borderTopLeftRadius: 23,
+              borderTopRightRadius: 23,
+              borderTopWidth: 1.5,
+              borderColor: C.ink,
+              paddingBottom: 18,
+            }}
+          >
+            <View
+              style={[
+                between,
+                { paddingHorizontal: 20, paddingVertical: 14, gap: 10 },
+              ]}
+            >
+              <T size={20} w="800">
+                AI 拍照识格局
+              </T>
+              <Circle
+                label="关闭"
+                size={31}
+                onPress={closeAiScanSheet}
+              >
+                <X size={16} color={C.ink} />
+              </Circle>
+            </View>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{
+                paddingHorizontal: 20,
+                paddingBottom: 14,
+                gap: 14,
+              }}
+            >
+              {!aiConfigured ? (
+                <View style={{ gap: 14 }}>
+                  <T size={13} color={C.muted} style={{ lineHeight: 21 }}>
+                    打开衣柜门、正对书柜或洞洞板拍一张正面照，AI 自动识别隔层、抽屉和挂钩格局并生成草稿，套用后可自由微调。
+                  </T>
+                  <Primary
+                    label="配置 AI 识别服务"
+                    onPress={() => onOpenAIConfig?.()}
+                  />
+                </View>
+              ) : (
+                <>
+                  <T size={12} color={C.muted} style={{ lineHeight: 19 }}>
+                    尽量正对「{unitName}」拍全正面，识别后可直接进入画布微调名字和比例。
+                  </T>
+
+                  <View style={{ gap: 7 }}>
+                    <T size={13} w="700">
+                      识别模式倾向
+                    </T>
+                    <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+                      {(
+                        [
+                          ["auto", "自动判断"],
+                          ["partition", "隔间柜体"],
+                          ["board", "开放洞洞板"],
+                        ] as const
+                      ).map(([hintKey, label]) => (
+                        <Chip
+                          key={hintKey}
+                          title={label}
+                          active={aiModeHint === hintKey}
+                          onPress={() => {
+                            if (!aiBusy) setAiModeHint(hintKey);
+                          }}
+                        />
+                      ))}
+                    </View>
+                  </View>
+
+                  {aiPhoto && (
+                    <Image
+                      source={{
+                        uri: "data:" + aiPhoto.mime + ";base64," + aiPhoto.base64,
+                      }}
+                      resizeMode="contain"
+                      style={{
+                        height: 148,
+                        backgroundColor: "#e8ebde",
+                        borderRadius: 12,
+                      }}
+                    />
+                  )}
+
+                  <View style={[row, { gap: 10 }]}>
+                    {[
+                      [Camera, "拍照", true],
+                      [ImagePlus, "从相册选择", false],
+                    ].map(([IconComp, label, isCamera]) => {
+                      const Icon = IconComp as typeof Camera;
+                      return (
+                        <Btn
+                          key={String(label)}
+                          disabled={aiBusy}
+                          onPress={() => void chooseAiPhoto(Boolean(isCamera))}
+                          style={{
+                            ...box,
+                            flex: 1,
+                            alignItems: "center",
+                            padding: 13,
+                            gap: 6,
+                            backgroundColor: C.green,
+                          }}
+                        >
+                          <Icon size={22} color={C.ink} />
+                          <T w="700">{String(label)}</T>
+                        </Btn>
+                      );
+                    })}
+                  </View>
+
+                  {!!aiErr && (
+                    <T size={13} color={C.red}>
+                      {aiErr}
+                    </T>
+                  )}
+
+                  {aiResult ? (
+                    <View
+                      style={{
+                        ...box,
+                        backgroundColor: C.white,
+                        padding: 14,
+                        gap: 12,
+                      }}
+                    >
+                      <View style={{ alignItems: "center" }}>
+                        <UnitDiagram
+                          layout={aiResult.layout}
+                          aspectW={aiResult.aspectW}
+                          aspectH={aiResult.aspectH}
+                          width={Math.min(190, frameWidth - 96)}
+                          maxHeight={150}
+                          variant="mini"
+                        />
+                      </View>
+                      <View style={{ gap: 4 }}>
+                        <T size={13} w="800">
+                          共识别 {resolveUnitZones(aiResult.layout).length} 个区域 ·{" "}
+                          {formatAspectLabel(aiResult.aspectW, aiResult.aspectH)}
+                        </T>
+                        {!!aiResult.summary && (
+                          <T size={12} color={C.muted}>
+                            {aiResult.summary}
+                          </T>
+                        )}
+                      </View>
+                      <Primary
+                        label="套用到画布并微调"
+                        onPress={applyAiResult}
+                      />
+                      <Btn
+                        label="重新识别格局"
+                        onPress={() => {
+                          setAiResult(null);
+                          setAiErr("");
+                        }}
+                        style={{ alignItems: "center", paddingVertical: 6 }}
+                      >
+                        <T size={13} color={C.muted} w="600">
+                          重新拍照或调整模式
+                        </T>
+                      </Btn>
+                    </View>
+                  ) : (
+                    <Primary
+                      label={aiBusy ? "正在识别格局…" : "开始识别格局"}
+                      disabled={!aiPhoto}
+                      loading={aiBusy}
+                      onPress={() => void runAiLayoutRecognize()}
+                    />
+                  )}
+                </>
+              )}
             </ScrollView>
           </View>
         </View>
@@ -1402,21 +2224,28 @@ export function UnitCanvasEditor({
               <T size={13} w="700">
                 画面比例
               </T>
-              <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-                {ASPECT_PRESETS.map((p) => (
-                  <Chip
-                    key={p.id}
-                    title={p.label}
-                    active={
-                      sizeAspectW === p.aspectW && sizeAspectH === p.aspectH
-                    }
-                    onPress={() => {
-                      setSizeAspectW(p.aspectW);
-                      setSizeAspectH(p.aspectH);
-                    }}
-                  />
-                ))}
-              </View>
+              {draft.layout.mode === "photo" ? (
+                <T size={12} color={C.muted} style={{ lineHeight: 19 }}>
+                  当前为实拍底图模式，画面比例已按照片原图锁定为 {draft.aspectW}:
+                  {draft.aspectH}（如需切换比例可更换底图）。
+                </T>
+              ) : (
+                <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+                  {ASPECT_PRESETS.map((p) => (
+                    <Chip
+                      key={p.id}
+                      title={p.label}
+                      active={
+                        sizeAspectW === p.aspectW && sizeAspectH === p.aspectH
+                      }
+                      onPress={() => {
+                        setSizeAspectW(p.aspectW);
+                        setSizeAspectH(p.aspectH);
+                      }}
+                    />
+                  ))}
+                </View>
+              )}
             </View>
             <View style={[row, { gap: 10 }]}>
               <Field
@@ -1569,6 +2398,112 @@ export function UnitCanvasEditor({
             >
               <T size={14} color={C.muted} w="600">
                 保留当前布局
+              </T>
+            </Btn>
+          </View>
+        </View>
+      )}
+
+      {/* Replace Photo Background Sheet */}
+      {activeSheet === "replacePhoto" && draft.layout.mode === "photo" && (
+        <View
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundColor: "rgba(30,34,27,0.42)",
+            justifyContent: "flex-end",
+            zIndex: 30,
+          }}
+        >
+          <Pressable
+            accessibilityLabel="关闭更换底图"
+            onPress={() => !replacePhotoBusy && setActiveSheet(null)}
+            style={{ flex: 1 }}
+          />
+          <View
+            style={{
+              width: "100%",
+              maxWidth: 496,
+              alignSelf: "center",
+              backgroundColor: C.paper,
+              borderTopLeftRadius: 23,
+              borderTopRightRadius: 23,
+              borderTopWidth: 1.5,
+              borderColor: C.ink,
+              padding: 20,
+              gap: 14,
+            }}
+          >
+            <View style={between}>
+              <T size={18} w="800">
+                更换实拍底图
+              </T>
+              <Circle
+                label="关闭"
+                size={31}
+                disabled={replacePhotoBusy}
+                onPress={() => setActiveSheet(null)}
+              >
+                <X size={16} color={C.ink} />
+              </Circle>
+            </View>
+            <T size={13} color={C.muted} style={{ lineHeight: 20 }}>
+              选择新照片替换「{unitName}」的底图后，已框好的全部区域与对应物品都会保留，画面比例会同步按新照片调整。
+            </T>
+            {!!replacePhotoErr && (
+              <T size={12} color={C.red}>
+                {replacePhotoErr}
+              </T>
+            )}
+            <View style={[row, { gap: 10 }]}>
+              <Btn
+                label="重新拍照"
+                disabled={replacePhotoBusy}
+                onPress={() => void handleReplacePhoto(true)}
+                style={{
+                  ...box,
+                  flex: 1,
+                  borderColor: C.ink,
+                  backgroundColor: C.yellow,
+                  paddingVertical: 12,
+                  ...row,
+                  justifyContent: "center",
+                  gap: 6,
+                }}
+              >
+                <Camera size={16} color={C.ink} />
+                <T size={14} w="800">
+                  重新拍照
+                </T>
+              </Btn>
+              <Btn
+                label="从相册选择"
+                disabled={replacePhotoBusy}
+                onPress={() => void handleReplacePhoto(false)}
+                style={{
+                  ...box,
+                  flex: 1,
+                  borderColor: C.ink,
+                  backgroundColor: C.white,
+                  paddingVertical: 12,
+                  ...row,
+                  justifyContent: "center",
+                  gap: 6,
+                }}
+              >
+                <ImagePlus size={16} color={C.ink} />
+                <T size={14} w="700">
+                  从相册选择
+                </T>
+              </Btn>
+            </View>
+            <Btn
+              disabled={replacePhotoBusy}
+              onPress={() => setActiveSheet(null)}
+              style={{ alignItems: "center", paddingVertical: 8 }}
+            >
+              <T size={14} color={C.muted} w="600">
+                {replacePhotoBusy ? "正在处理照片…" : "取消"}
               </T>
             </Btn>
           </View>

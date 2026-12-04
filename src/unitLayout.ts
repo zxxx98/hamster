@@ -49,7 +49,24 @@ export type BoardLayout = {
   zones: BoardZone[];
 };
 
-export type UnitLayoutSpec = PartitionLayout | BoardLayout;
+export type PhotoZone = {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type PhotoLayout = {
+  mode: "photo";
+  imageAssetId: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  zones: PhotoZone[];
+};
+
+export type UnitLayoutSpec = PartitionLayout | BoardLayout | PhotoLayout;
 
 export type UnitLayoutRecord = {
   id: string;
@@ -117,6 +134,48 @@ export const MAX_PARTITION_ZONES = 36;
 export const MAX_PARTITION_DEPTH = 10;
 export const MAX_BOARD_ZONES = 32;
 export const DEFAULT_BOARD_GRID = 12;
+export const MAX_PHOTO_ZONES = 32;
+export const MIN_PHOTO_ZONE_SIZE = 0.08;
+const PHOTO_ASSET_ID_RE = /^[a-f0-9]{64}$/;
+
+export function isValidLayoutAssetId(id: unknown): id is string {
+  return typeof id === "string" && PHOTO_ASSET_ID_RE.test(id);
+}
+
+export function getLayoutAssetId(
+  layout: UnitLayoutSpec | null | undefined,
+): string {
+  if (!layout || layout.mode !== "photo") return "";
+  return isValidLayoutAssetId(layout.imageAssetId) ? layout.imageAssetId : "";
+}
+
+export function aspectFromImageDimensions(
+  width: number,
+  height: number,
+): { aspectW: number; aspectH: number } {
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return { aspectW: 3, aspectH: 4 };
+  }
+  const target = width / height;
+  let bestW = 1;
+  let bestH = 1;
+  let bestErr = Number.POSITIVE_INFINITY;
+  for (let h = 1; h <= 20; h++) {
+    const w = Math.max(1, Math.min(20, Math.round(target * h)));
+    const err = Math.abs(w / h - target) / target;
+    if (err < bestErr - 1e-6) {
+      bestErr = err;
+      bestW = w;
+      bestH = h;
+    }
+  }
+  return { aspectW: bestW, aspectH: bestH };
+}
 
 export const ASPECT_PRESETS: AspectPreset[] = [
   { id: "tall", label: "竖高 3:4", aspectW: 3, aspectH: 4 },
@@ -304,9 +363,22 @@ function sanitizePartitionNode(
   return null;
 }
 
-function clampBoardNumber(n: unknown, min: number, max: number, fallback: number): number {
+function clampNumber(
+  n: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
   if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+function allocateUniqueZoneId(rawId: unknown, usedIds: Set<string>): string {
+  const clean = typeof rawId === "string" ? rawId.trim().slice(0, 64) : "";
+  let id = clean && !usedIds.has(clean) ? clean : makeZoneId();
+  while (usedIds.has(id)) id = makeZoneId();
+  usedIds.add(id);
+  return id;
 }
 
 export function sanitizeUnitLayoutSpec(raw: unknown): UnitLayoutSpec | null {
@@ -347,20 +419,17 @@ export function sanitizeUnitLayoutSpec(raw: unknown): UnitLayoutSpec | null {
     for (let i = 0; i < raw.zones.length && zones.length < MAX_BOARD_ZONES; i++) {
       const z = raw.zones[i];
       if (!isPlainObject(z)) continue;
-      const rawId = typeof z.id === "string" ? z.id.trim().slice(0, 64) : "";
-      let id = rawId && !usedIds.has(rawId) ? rawId : makeZoneId();
-      while (usedIds.has(id)) id = makeZoneId();
-      usedIds.add(id);
+      const id = allocateUniqueZoneId(z.id, usedIds);
 
       const style: BoardStyle =
         typeof z.style === "string" && BOARD_STYLES.has(z.style as BoardStyle)
           ? (z.style as BoardStyle)
           : "plain";
 
-      const x = clampBoardNumber(z.x, 0, 1 - minW, 0);
-      const y = clampBoardNumber(z.y, 0, 1 - minH, 0);
-      const w = clampBoardNumber(z.w, minW, 1 - x, Math.min(4 / gridCols, 1 - x));
-      const h = clampBoardNumber(z.h, minH, 1 - y, Math.min(3 / gridRows, 1 - y));
+      const x = clampNumber(z.x, 0, 1 - minW, 0);
+      const y = clampNumber(z.y, 0, 1 - minH, 0);
+      const w = clampNumber(z.w, minW, 1 - x, Math.min(4 / gridCols, 1 - x));
+      const h = clampNumber(z.h, minH, 1 - y, Math.min(3 / gridRows, 1 - y));
 
       zones.push({
         id,
@@ -374,6 +443,65 @@ export function sanitizeUnitLayoutSpec(raw: unknown): UnitLayoutSpec | null {
     }
 
     return { mode: "board", gridCols, gridRows, zones };
+  }
+
+  if (raw.mode === "photo") {
+    if (!isValidLayoutAssetId(raw.imageAssetId) || !Array.isArray(raw.zones)) {
+      return null;
+    }
+    const usedIds = new Set<string>();
+    const zones: PhotoZone[] = [];
+
+    for (let i = 0; i < raw.zones.length && zones.length < MAX_PHOTO_ZONES; i++) {
+      const z = raw.zones[i];
+      if (!isPlainObject(z)) continue;
+      const id = allocateUniqueZoneId(z.id, usedIds);
+      const x = clampNumber(z.x, 0, 1 - MIN_PHOTO_ZONE_SIZE, 0);
+      const y = clampNumber(z.y, 0, 1 - MIN_PHOTO_ZONE_SIZE, 0);
+      const w = clampNumber(
+        z.w,
+        MIN_PHOTO_ZONE_SIZE,
+        1 - x,
+        Math.min(0.28, 1 - x),
+      );
+      const h = clampNumber(
+        z.h,
+        MIN_PHOTO_ZONE_SIZE,
+        1 - y,
+        Math.min(0.22, 1 - y),
+      );
+      zones.push({
+        id,
+        name: normalizeZoneName(z.name, `区域 ${zones.length + 1}`),
+        x,
+        y,
+        w,
+        h,
+      });
+    }
+
+    const imageWidth =
+      typeof raw.imageWidth === "number" &&
+      Number.isFinite(raw.imageWidth) &&
+      raw.imageWidth > 0 &&
+      raw.imageWidth <= 10000
+        ? Math.round(raw.imageWidth)
+        : undefined;
+    const imageHeight =
+      typeof raw.imageHeight === "number" &&
+      Number.isFinite(raw.imageHeight) &&
+      raw.imageHeight > 0 &&
+      raw.imageHeight <= 10000
+        ? Math.round(raw.imageHeight)
+        : undefined;
+
+    return {
+      mode: "photo",
+      imageAssetId: raw.imageAssetId,
+      ...(imageWidth !== undefined ? { imageWidth } : {}),
+      ...(imageHeight !== undefined ? { imageHeight } : {}),
+      zones,
+    };
   }
 
   return null;
@@ -440,6 +568,17 @@ export function resolveUnitZones(layout: UnitLayoutSpec): ResolvedZone[] {
       id: z.id,
       name: z.name,
       style: z.style,
+      x: z.x,
+      y: z.y,
+      w: z.w,
+      h: z.h,
+    }));
+  }
+  if (layout.mode === "photo") {
+    return layout.zones.map((z) => ({
+      id: z.id,
+      name: z.name,
+      style: "plain",
       x: z.x,
       y: z.y,
       w: z.w,
@@ -829,6 +968,12 @@ export function renameZone<T extends UnitLayoutSpec>(
       zones: layout.zones.map((z) => (z.id === zoneId ? { ...z, name: clean } : z)),
     };
   }
+  if (layout.mode === "photo") {
+    return {
+      ...layout,
+      zones: layout.zones.map((z) => (z.id === zoneId ? { ...z, name: clean } : z)),
+    };
+  }
   function visit(node: PartitionNode): PartitionNode {
     if (node.type === "zone") {
       return node.id === zoneId ? { ...node, name: clean } : node;
@@ -843,6 +988,7 @@ export function updateZoneStyle<T extends UnitLayoutSpec>(
   zoneId: string,
   style: ZoneStyle,
 ): T {
+  if (layout.mode === "photo") return layout;
   if (layout.mode === "board") {
     if (!BOARD_STYLES.has(style as BoardStyle)) return layout;
     return {
@@ -1000,6 +1146,180 @@ export function duplicateBoardZone(
 }
 
 export function deleteBoardZone(layout: BoardLayout, zoneId: string): BoardLayout {
+  return {
+    ...layout,
+    zones: layout.zones.filter((z) => z.id !== zoneId),
+  };
+}
+
+function roundCoord(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+export function createPhotoLayout(
+  imageAssetId: string,
+  imageWidth?: number,
+  imageHeight?: number,
+): PhotoLayout {
+  if (!isValidLayoutAssetId(imageAssetId)) {
+    throw Error("无效的底图资源标识");
+  }
+  return {
+    mode: "photo",
+    imageAssetId,
+    ...(typeof imageWidth === "number" && Number.isFinite(imageWidth) && imageWidth > 0
+      ? { imageWidth: Math.round(imageWidth) }
+      : {}),
+    ...(typeof imageHeight === "number" && Number.isFinite(imageHeight) && imageHeight > 0
+      ? { imageHeight: Math.round(imageHeight) }
+      : {}),
+    zones: [],
+  };
+}
+
+export function replacePhotoBackground(
+  layout: PhotoLayout,
+  imageAssetId: string,
+  imageWidth?: number,
+  imageHeight?: number,
+): PhotoLayout {
+  if (!isValidLayoutAssetId(imageAssetId)) return layout;
+  return {
+    mode: "photo",
+    imageAssetId,
+    ...(typeof imageWidth === "number" && Number.isFinite(imageWidth) && imageWidth > 0
+      ? { imageWidth: Math.round(imageWidth) }
+      : {}),
+    ...(typeof imageHeight === "number" && Number.isFinite(imageHeight) && imageHeight > 0
+      ? { imageHeight: Math.round(imageHeight) }
+      : {}),
+    zones: layout.zones,
+  };
+}
+
+export function addPhotoZone(
+  layout: PhotoLayout,
+  rect?: { x: number; y: number; w: number; h: number },
+  name?: string,
+): { layout: PhotoLayout; addedId: string | null } {
+  if (layout.zones.length >= MAX_PHOTO_ZONES) {
+    return { layout, addedId: null };
+  }
+
+  let x: number;
+  let y: number;
+  let w: number;
+  let h: number;
+
+  if (rect) {
+    x = roundCoord(clampNumber(rect.x, 0, 1 - MIN_PHOTO_ZONE_SIZE, 0));
+    y = roundCoord(clampNumber(rect.y, 0, 1 - MIN_PHOTO_ZONE_SIZE, 0));
+    const maxW = Math.max(0, 1 - x);
+    const maxH = Math.max(0, 1 - y);
+    w = Math.min(maxW, roundCoord(Math.max(Math.min(maxW, MIN_PHOTO_ZONE_SIZE), rect.w)));
+    h = Math.min(maxH, roundCoord(Math.max(Math.min(maxH, MIN_PHOTO_ZONE_SIZE), rect.h)));
+  } else {
+    w = 0.28;
+    h = 0.22;
+    x = roundCoord((layout.zones.length * 0.08) % (1 - w));
+    y = roundCoord((layout.zones.length * 0.08) % (1 - h));
+    outer: for (let gy = 0.06; gy <= 1 - h - 0.02; gy += 0.06) {
+      for (let gx = 0.06; gx <= 1 - w - 0.02; gx += 0.06) {
+        const candidate = { x: roundCoord(gx), y: roundCoord(gy), w, h };
+        if (!layout.zones.some((z) => boxesOverlap(candidate, z))) {
+          x = candidate.x;
+          y = candidate.y;
+          break outer;
+        }
+      }
+    }
+  }
+
+  const addedId = makeZoneId();
+  const nextZone: PhotoZone = {
+    id: addedId,
+    name: normalizeZoneName(name, `区域 ${layout.zones.length + 1}`),
+    x,
+    y,
+    w,
+    h,
+  };
+  return {
+    layout: { ...layout, zones: [...layout.zones, nextZone] },
+    addedId,
+  };
+}
+
+export function movePhotoZone(
+  layout: PhotoLayout,
+  zoneId: string,
+  rawX: number,
+  rawY: number,
+): PhotoLayout {
+  return {
+    ...layout,
+    zones: layout.zones.map((z) => {
+      if (z.id !== zoneId) return z;
+      const x = roundCoord(Math.max(0, Math.min(1 - z.w, rawX)));
+      const y = roundCoord(Math.max(0, Math.min(1 - z.h, rawY)));
+      return { ...z, x, y };
+    }),
+  };
+}
+
+export function resizePhotoZone(
+  layout: PhotoLayout,
+  zoneId: string,
+  rawW: number,
+  rawH: number,
+): PhotoLayout {
+  return {
+    ...layout,
+    zones: layout.zones.map((z) => {
+      if (z.id !== zoneId) return z;
+      const maxW = Math.max(0, 1 - z.x);
+      const maxH = Math.max(0, 1 - z.y);
+      const minW = Math.min(maxW, MIN_PHOTO_ZONE_SIZE);
+      const minH = Math.min(maxH, MIN_PHOTO_ZONE_SIZE);
+      const w = Math.min(maxW, roundCoord(Math.max(minW, rawW)));
+      const h = Math.min(maxH, roundCoord(Math.max(minH, rawH)));
+      return { ...z, w, h };
+    }),
+  };
+}
+
+export function duplicatePhotoZone(
+  layout: PhotoLayout,
+  zoneId: string,
+): { layout: PhotoLayout; addedId: string | null } {
+  if (layout.zones.length >= MAX_PHOTO_ZONES) {
+    return { layout, addedId: null };
+  }
+  const source = layout.zones.find((z) => z.id === zoneId);
+  if (!source) return { layout, addedId: null };
+  const addedId = makeZoneId();
+  const candidateX =
+    source.x + 0.05 <= 1 - source.w + 1e-4
+      ? source.x + 0.05
+      : Math.max(0, source.x - 0.05);
+  const candidateY =
+    source.y + 0.05 <= 1 - source.h + 1e-4
+      ? source.y + 0.05
+      : Math.max(0, source.y - 0.05);
+  const copy: PhotoZone = {
+    ...source,
+    id: addedId,
+    name: normalizeZoneName(`${source.name} 副本`, source.name),
+    x: roundCoord(Math.max(0, Math.min(1 - source.w, candidateX))),
+    y: roundCoord(Math.max(0, Math.min(1 - source.h, candidateY))),
+  };
+  return {
+    layout: { ...layout, zones: [...layout.zones, copy] },
+    addedId,
+  };
+}
+
+export function deletePhotoZone(layout: PhotoLayout, zoneId: string): PhotoLayout {
   return {
     ...layout,
     zones: layout.zones.filter((z) => z.id !== zoneId),
@@ -1382,5 +1702,292 @@ export function computeLayoutItemReconciliation(
     renamedCount,
     orphanedIds,
     orphanedCount: orphanedIds.length,
+  };
+}
+
+function extractOuterJsonObject(rawText: string): unknown {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const start = cleaned.indexOf("{");
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+
+  const slice = end !== -1 ? cleaned.slice(start, end + 1) : cleaned.slice(start);
+  try {
+    return JSON.parse(slice);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeAiSplitDir(rawDir: unknown): "h" | "v" {
+  if (typeof rawDir === "string") {
+    const d = rawDir.trim().toLowerCase();
+    if (d === "v" || d === "vertical" || d === "col" || d === "cols" || d === "column" || d === "columns") {
+      return "v";
+    }
+    if (d === "h" || d === "horizontal" || d === "row" || d === "rows") {
+      return "h";
+    }
+  }
+  return "h";
+}
+
+function normalizeAiPartitionStyle(rawStyle: unknown): PartitionStyle {
+  if (typeof rawStyle !== "string") return "plain";
+  const s = rawStyle.trim().toLowerCase();
+  if (PARTITION_STYLES.has(s as PartitionStyle)) return s as PartitionStyle;
+  if (s === "hanging" || s === "hanger") return "hang";
+  if (s === "drawers") return "drawer";
+  if (s === "shelves") return "shelf";
+  if (s === "bin" || s === "basket" || s === "crate") return "box";
+  if (s === "cabinet") return "door";
+  return "plain";
+}
+
+function normalizeAiBoardStyle(rawStyle: unknown): BoardStyle {
+  if (typeof rawStyle !== "string") return "plain";
+  const s = rawStyle.trim().toLowerCase();
+  if (BOARD_STYLES.has(s as BoardStyle)) return s as BoardStyle;
+  if (s === "hooks" || s === "peg") return "hook";
+  if (s === "box" || s === "basket" || s === "container") return "bin";
+  if (s === "magnetic") return "magnet";
+  if (s === "shelves") return "shelf";
+  return "plain";
+}
+
+function normalizeAiPartitionNode(
+  rawNode: unknown,
+  depth: number,
+  counter: { n: number },
+): PartitionNode | null {
+  if (!isPlainObject(rawNode) || depth > MAX_PARTITION_DEPTH) return null;
+  if (Array.isArray(rawNode.children) && rawNode.children.length > 0) {
+    const dir = normalizeAiSplitDir(rawNode.dir ?? rawNode.direction ?? rawNode.axis);
+    const children: PartitionNode[] = [];
+    const rawRatios = Array.isArray(rawNode.ratios) ? rawNode.ratios : [];
+    const weights: number[] = [];
+
+    for (let i = 0; i < rawNode.children.length; i++) {
+      const child = normalizeAiPartitionNode(rawNode.children[i], depth + 1, counter);
+      if (!child) continue;
+      children.push(child);
+      const w = rawRatios[i];
+      weights.push(typeof w === "number" && Number.isFinite(w) && w > 0 ? w : 1);
+    }
+
+    if (children.length === 0) return null;
+    if (children.length === 1) return children[0];
+
+    return {
+      type: "split",
+      id: "sp_" + randomSuffix(),
+      dir,
+      ratios: normalizeRatios(weights, children.length),
+      children,
+    };
+  }
+
+  counter.n++;
+  return {
+    type: "zone",
+    id: makeZoneId(),
+    name: normalizeZoneName(
+      rawNode.name ?? rawNode.label ?? rawNode.title,
+      `区域 ${counter.n}`,
+    ),
+    style: normalizeAiPartitionStyle(rawNode.style ?? rawNode.kind),
+  };
+}
+
+export function parseAiLayoutResponse(rawText: string): {
+  layout: UnitLayoutSpec;
+  aspectW: number;
+  aspectH: number;
+  summary: string;
+} {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    throw Error("未能识别出收纳结构，请尽量正对柜体或洞洞板重拍");
+  }
+  const parsed = extractOuterJsonObject(rawText);
+  if (!isPlainObject(parsed)) {
+    throw Error("未能识别出收纳结构，请尽量正对柜体或洞洞板重拍");
+  }
+
+  let mode: "partition" | "board" | null = null;
+  if (parsed.mode === "partition" || parsed.mode === "board") {
+    mode = parsed.mode;
+  } else if (isPlainObject(parsed.root)) {
+    mode = "partition";
+  } else if (Array.isArray(parsed.zones)) {
+    mode = "board";
+  }
+
+  if (!mode) {
+    throw Error("未能识别出收纳结构，请尽量正对柜体或洞洞板重拍");
+  }
+
+  let aspectW = mode === "board" ? 4 : 3;
+  let aspectH = mode === "board" ? 3 : 4;
+  if (typeof parsed.aspect === "string") {
+    const preset = ASPECT_PRESETS.find(
+      (p) => p.id === parsed.aspect?.toString().trim().toLowerCase(),
+    );
+    if (preset) {
+      aspectW = preset.aspectW;
+      aspectH = preset.aspectH;
+    }
+  } else if (
+    typeof parsed.aspectW === "number" &&
+    Number.isSafeInteger(parsed.aspectW) &&
+    parsed.aspectW >= 1 &&
+    parsed.aspectW <= 20 &&
+    typeof parsed.aspectH === "number" &&
+    Number.isSafeInteger(parsed.aspectH) &&
+    parsed.aspectH >= 1 &&
+    parsed.aspectH <= 20
+  ) {
+    aspectW = parsed.aspectW;
+    aspectH = parsed.aspectH;
+  }
+
+  let candidate: UnitLayoutSpec | null = null;
+
+  if (mode === "partition") {
+    const root = normalizeAiPartitionNode(parsed.root, 0, { n: 0 });
+    if (!root) {
+      throw Error("未能识别出有效隔间区域，请尽量拍全柜体正面再试");
+    }
+    candidate = { mode: "partition", root };
+  } else {
+    if (!Array.isArray(parsed.zones) || parsed.zones.length === 0) {
+      throw Error("未能识别出洞洞板上的搁板或挂钩区域，请重拍再试");
+    }
+    const gridCols =
+      typeof parsed.gridCols === "number" &&
+      Number.isSafeInteger(parsed.gridCols) &&
+      parsed.gridCols >= 4 &&
+      parsed.gridCols <= 24
+        ? parsed.gridCols
+        : DEFAULT_BOARD_GRID;
+    const gridRows =
+      typeof parsed.gridRows === "number" &&
+      Number.isSafeInteger(parsed.gridRows) &&
+      parsed.gridRows >= 4 &&
+      parsed.gridRows <= 24
+        ? parsed.gridRows
+        : DEFAULT_BOARD_GRID;
+
+    let maxCoord = 0;
+    for (const z of parsed.zones) {
+      if (!isPlainObject(z)) continue;
+      for (const k of ["x", "y", "w", "h"] as const) {
+        const val = z[k];
+        if (typeof val === "number" && Number.isFinite(val)) {
+          maxCoord = Math.max(maxCoord, val);
+        }
+      }
+    }
+
+    let scaleX = 1;
+    let scaleY = 1;
+    if (maxCoord > 1.01) {
+      if (maxCoord <= Math.max(gridCols, gridRows) + 0.01) {
+        scaleX = gridCols;
+        scaleY = gridRows;
+      } else if (maxCoord <= 100.01) {
+        scaleX = 100;
+        scaleY = 100;
+      }
+    }
+
+    const zones: BoardZone[] = [];
+    for (let i = 0; i < parsed.zones.length && zones.length < MAX_BOARD_ZONES; i++) {
+      const z = parsed.zones[i];
+      if (!isPlainObject(z)) continue;
+      const style = normalizeAiBoardStyle(z.style ?? z.kind);
+      const rawX = typeof z.x === "number" && Number.isFinite(z.x) ? z.x / scaleX : 0;
+      const rawY = typeof z.y === "number" && Number.isFinite(z.y) ? z.y / scaleY : 0;
+      const rawW =
+        typeof z.w === "number" && Number.isFinite(z.w) && z.w > 0
+          ? z.w / scaleX
+          : 4 / gridCols;
+      const rawH =
+        typeof z.h === "number" && Number.isFinite(z.h) && z.h > 0
+          ? z.h / scaleY
+          : 3 / gridRows;
+
+      const x = Math.max(0, Math.min(1 - 1 / gridCols, rawX));
+      const y = Math.max(0, Math.min(1 - 1 / gridRows, rawY));
+      const w = Math.max(1 / gridCols, Math.min(1 - x, rawW));
+      const h = Math.max(1 / gridRows, Math.min(1 - y, rawH));
+
+      zones.push({
+        id: makeZoneId(),
+        name: normalizeZoneName(
+          z.name ?? z.label ?? z.title,
+          `${BOARD_STYLE_LABELS[style]} ${zones.length + 1}`,
+        ),
+        style,
+        x,
+        y,
+        w,
+        h,
+      });
+    }
+
+    if (zones.length === 0) {
+      throw Error("未能识别出洞洞板上的有效区域，请重拍再试");
+    }
+    candidate = { mode: "board", gridCols, gridRows, zones };
+  }
+
+  const sanitized = sanitizeUnitLayoutSpec(candidate);
+  if (!sanitized || resolveUnitZones(sanitized).length < 1) {
+    throw Error("未能识别出收纳结构，请尽量正对柜体或洞洞板重拍");
+  }
+
+  const summary =
+    typeof parsed.summary === "string"
+      ? parsed.summary.replace(/\s+/g, " ").trim().slice(0, 80)
+      : "";
+
+  return {
+    layout: sanitized,
+    aspectW,
+    aspectH,
+    summary,
   };
 }

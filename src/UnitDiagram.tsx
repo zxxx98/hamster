@@ -1,6 +1,7 @@
-import { memo, useMemo, useRef, useState } from "react";
-import { PanResponder, Pressable, View } from "react-native";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Image, PanResponder, Pressable, View } from "react-native";
 import Svg, { Circle, G, Line, Path, Rect } from "react-native-svg";
+import { assetLocalUri, subscribeAssetReady } from "./assets";
 import {
   DEFAULT_BOARD_GRID,
   ResolvedZone,
@@ -28,6 +29,7 @@ export type UnitDiagramProps = {
   heightCm?: number;
   variant: "mini" | "browse" | "edit";
   selectedZoneId?: string;
+  secondaryZoneId?: string;
   zoneStats?: Record<string, ZoneStat>;
   onSelectZone?: (zoneId: string) => void;
   onDragSplit?: (
@@ -39,6 +41,12 @@ export type UnitDiagramProps = {
   onMoveBoardZone?: (zoneId: string, x: number, y: number) => void;
   onResizeBoardZone?: (zoneId: string, w: number, h: number) => void;
   onBoardTransformEnd?: () => void;
+  onCreatePhotoZone?: (rect: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }) => void;
 };
 
 const boardFillByStyle: Record<string, string> = {
@@ -360,12 +368,14 @@ function SplitDragHandle({
   );
 }
 
-function BoardZoneOverlay({
+function FreeformZoneOverlay({
   zone,
   innerW,
   innerH,
   selected,
+  secondary = false,
   editMode,
+  isPhoto = false,
   stat,
   onSelect,
   onMove,
@@ -376,7 +386,9 @@ function BoardZoneOverlay({
   innerW: number;
   innerH: number;
   selected: boolean;
+  secondary?: boolean;
   editMode: boolean;
+  isPhoto?: boolean;
   stat?: ZoneStat;
   onSelect?: () => void;
   onMove?: (x: number, y: number) => void;
@@ -489,24 +501,50 @@ function BoardZoneOverlay({
           paddingVertical: compact ? 2 : 5,
           alignItems: "center",
           justifyContent: "center",
-          borderWidth: selected ? 2 : 0,
-          borderColor: selected ? C.ink : "transparent",
+          borderWidth: !isPhoto && (selected || secondary) ? 2 : 0,
+          borderColor: !isPhoto && (selected || secondary) ? C.ink : "transparent",
           borderRadius: 7,
         }}
       >
-        <T
-          size={fontSize}
-          w={selected ? "800" : "700"}
-          lines={height < 30 ? 1 : 2}
-          style={{ textAlign: "center", lineHeight: fontSize + 3 }}
+        <View
+          style={
+            isPhoto
+              ? {
+                  backgroundColor: selected
+                    ? "rgba(255, 220, 105, 0.94)"
+                    : secondary
+                      ? "rgba(203, 223, 240, 0.94)"
+                      : "rgba(255, 254, 250, 0.9)",
+                  borderRadius: 8,
+                  paddingHorizontal: compact ? 4 : 6,
+                  paddingVertical: compact ? 1.5 : 2.5,
+                  borderWidth: 1,
+                  borderColor: "rgba(51, 55, 47, 0.25)",
+                  maxWidth: "100%",
+                  alignItems: "center",
+                }
+              : { alignItems: "center", maxWidth: "100%" }
+          }
         >
-          {zone.name}
-        </T>
-        {!editMode && !!stat && stat.count > 0 && height >= 42 && (
-          <T size={10} color={C.muted} lines={1} style={{ marginTop: 2 }}>
-            {stat.count}种
+          <T
+            size={fontSize}
+            w={selected || secondary ? "800" : "700"}
+            lines={height < 30 ? 1 : 2}
+            style={{ textAlign: "center", lineHeight: fontSize + 3 }}
+          >
+            {zone.name}
           </T>
-        )}
+          {!editMode && !!stat && stat.count > 0 && height >= 42 && (
+            <T
+              size={10}
+              color={isPhoto ? C.ink : C.muted}
+              lines={1}
+              style={{ marginTop: 1 }}
+            >
+              {stat.count}种
+            </T>
+          )}
+        </View>
       </Pressable>
       {!editMode && !!stat && (stat.hasExpiry || stat.hasLow) && (
         <View
@@ -568,6 +606,7 @@ export const UnitDiagram = memo(function UnitDiagram({
   heightCm,
   variant,
   selectedZoneId,
+  secondaryZoneId,
   zoneStats,
   onSelectZone,
   onDragSplit,
@@ -575,10 +614,23 @@ export const UnitDiagram = memo(function UnitDiagram({
   onMoveBoardZone,
   onResizeBoardZone,
   onBoardTransformEnd,
+  onCreatePhotoZone,
 }: UnitDiagramProps) {
   const [draggingSplit, setDraggingSplit] = useState<{
     splitId: string;
     index: number;
+  } | null>(null);
+  const [assetTick, setAssetTick] = useState(0);
+  const [imgErr, setImgErr] = useState(false);
+  const [loadedPhoto, setLoadedPhoto] = useState<{
+    assetId: string;
+    aspectRatio: number;
+  } | null>(null);
+  const [drawDraft, setDrawDraft] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
   } | null>(null);
 
   const dims = useMemo(
@@ -592,8 +644,120 @@ export const UnitDiagram = memo(function UnitDiagram({
   const borderW = mini ? 1.3 : 1.7;
   const bottomBorderW = mini ? 2 : 3;
   const radius = mini ? 9 : 13;
-  const innerW = Math.max(20, dims.width - borderW * 2);
-  const innerH = Math.max(20, dims.height - borderW - bottomBorderW);
+  const frameInnerW = Math.max(20, dims.width - borderW * 2);
+  const frameInnerH = Math.max(20, dims.height - borderW - bottomBorderW);
+  const photoLayout = layout.mode === "photo" ? layout : undefined;
+  const photoAssetId = photoLayout?.imageAssetId ?? "";
+  const photoUri = photoAssetId ? assetLocalUri(photoAssetId) : "";
+  const recordedPhotoRatio =
+    photoLayout?.imageWidth && photoLayout.imageHeight
+      ? photoLayout.imageWidth / photoLayout.imageHeight
+      : undefined;
+  const photoRatio =
+    recordedPhotoRatio ??
+    (loadedPhoto?.assetId === photoAssetId
+      ? loadedPhoto.aspectRatio
+      : Math.max(1, aspectW) / Math.max(1, aspectH));
+  const innerW = photoLayout
+    ? Math.min(frameInnerW, frameInnerH * photoRatio)
+    : frameInnerW;
+  const innerH = photoLayout
+    ? Math.min(frameInnerH, frameInnerW / photoRatio)
+    : frameInnerH;
+  const photoBounds = {
+    position: "absolute" as const,
+    left: (frameInnerW - innerW) / 2,
+    top: (frameInnerH - innerH) / 2,
+    width: innerW,
+    height: innerH,
+  };
+
+  useEffect(() => {
+    setImgErr(false);
+    if (!photoAssetId) return;
+    return subscribeAssetReady((readyId) => {
+      if (readyId === photoAssetId) {
+        setImgErr(false);
+        setAssetTick((t) => t + 1);
+      }
+    });
+  }, [photoAssetId]);
+
+  const drawLatestRef = useRef({
+    enabled: variant === "edit" && layout.mode === "photo",
+    innerW,
+    innerH,
+    onCreatePhotoZone,
+    startX: 0,
+    startY: 0,
+  });
+  drawLatestRef.current.enabled = variant === "edit" && layout.mode === "photo";
+  drawLatestRef.current.innerW = innerW;
+  drawLatestRef.current.innerH = innerH;
+  drawLatestRef.current.onCreatePhotoZone = onCreatePhotoZone;
+
+  const drawPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => drawLatestRef.current.enabled,
+      onMoveShouldSetPanResponder: (_e, g) =>
+        drawLatestRef.current.enabled &&
+        (Math.abs(g.dx) > 10 || Math.abs(g.dy) > 10),
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (e) => {
+        const cur = drawLatestRef.current;
+        const lx = e.nativeEvent.locationX ?? 0;
+        const ly = e.nativeEvent.locationY ?? 0;
+        cur.startX = Math.max(0, Math.min(1, lx / Math.max(1, cur.innerW)));
+        cur.startY = Math.max(0, Math.min(1, ly / Math.max(1, cur.innerH)));
+      },
+      onPanResponderMove: (_e, g) => {
+        const cur = drawLatestRef.current;
+        if (!cur.enabled) return;
+        if (Math.abs(g.dx) <= 10 && Math.abs(g.dy) <= 10) return;
+        const endX = Math.max(
+          0,
+          Math.min(1, cur.startX + g.dx / Math.max(1, cur.innerW)),
+        );
+        const endY = Math.max(
+          0,
+          Math.min(1, cur.startY + g.dy / Math.max(1, cur.innerH)),
+        );
+        setDrawDraft({
+          x: Math.min(cur.startX, endX),
+          y: Math.min(cur.startY, endY),
+          w: Math.abs(endX - cur.startX),
+          h: Math.abs(endY - cur.startY),
+        });
+      },
+      onPanResponderRelease: (_e, g) => {
+        const cur = drawLatestRef.current;
+        setDrawDraft(null);
+        if (!cur.enabled) return;
+        if (Math.abs(g.dx) <= 10 && Math.abs(g.dy) <= 10) return;
+        const endX = Math.max(
+          0,
+          Math.min(1, cur.startX + g.dx / Math.max(1, cur.innerW)),
+        );
+        const endY = Math.max(
+          0,
+          Math.min(1, cur.startY + g.dy / Math.max(1, cur.innerH)),
+        );
+        const w = Math.abs(endX - cur.startX);
+        const h = Math.abs(endY - cur.startY);
+        if (w >= 0.06 && h >= 0.06) {
+          cur.onCreatePhotoZone?.({
+            x: Math.min(cur.startX, endX),
+            y: Math.min(cur.startY, endY),
+            w,
+            h,
+          });
+        }
+      },
+      onPanResponderTerminate: () => {
+        setDrawDraft(null);
+      },
+    }),
+  ).current;
 
   const activeHandle = draggingSplit
     ? handles.find(
@@ -640,17 +804,64 @@ export const UnitDiagram = memo(function UnitDiagram({
           borderBottomWidth: bottomBorderW,
           borderColor: C.line,
           borderRadius: radius,
-          backgroundColor: layout.mode === "board" ? "#f5f3ea" : C.white,
-          overflow: variant === "edit" && layout.mode === "board" ? "visible" : "hidden",
+          backgroundColor:
+            layout.mode === "board"
+              ? "#f5f3ea"
+              : layout.mode === "photo"
+                ? "#EFECE0"
+                : C.white,
+          overflow:
+            variant === "edit" &&
+            (layout.mode === "board" || layout.mode === "photo")
+              ? "visible"
+              : "hidden",
           position: "relative",
         }}
       >
+        {layout.mode === "photo" && (
+          <View
+            pointerEvents="none"
+            style={{
+              ...photoBounds,
+              borderRadius: Math.max(4, radius - 2),
+              overflow: "hidden",
+              backgroundColor: "#EFECE0",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            {photoUri && !imgErr ? (
+              <Image
+                key={`${photoAssetId}:${assetTick}`}
+                source={{ uri: photoUri }}
+                resizeMode="contain"
+                onLoad={({ nativeEvent: { source } }) => {
+                  if (!recordedPhotoRatio && source.width > 0 && source.height > 0) {
+                    setLoadedPhoto({
+                      assetId: photoAssetId,
+                      aspectRatio: source.width / source.height,
+                    });
+                  }
+                }}
+                onError={() => setImgErr(true)}
+                style={{ width: innerW, height: innerH }}
+              />
+            ) : !mini ? (
+              <T size={11} color={C.muted}>
+                底图待同步
+              </T>
+            ) : null}
+          </View>
+        )}
         <Svg
           pointerEvents="none"
           width={innerW}
           height={innerH}
           viewBox={`0 0 ${innerW} ${innerH}`}
-          style={{ borderRadius: Math.max(4, radius - 2) }}
+          style={[
+            photoLayout && photoBounds,
+            { borderRadius: Math.max(4, radius - 2) },
+          ]}
         >
           {layout.mode === "board" &&
             Array.from({ length: dotRows }, (_, r) =>
@@ -671,15 +882,81 @@ export const UnitDiagram = memo(function UnitDiagram({
             const w = z.w * innerW;
             const h = z.h * innerH;
             const isSelected = z.id === selectedZoneId;
+            const isSecondary =
+              !isSelected &&
+              Boolean(secondaryZoneId) &&
+              z.id === secondaryZoneId;
             const stat = zoneStats?.[z.id];
             const occupied = stat ? stat.count > 0 : true;
             const fill = isSelected
               ? C.yellow
-              : layout.mode === "board"
-                ? boardFillByStyle[z.style] || C.white
-                : variant === "browse" && !occupied
-                  ? "#f4f3eb"
-                  : C.white;
+              : isSecondary
+                ? C.blue
+                : layout.mode === "board"
+                  ? boardFillByStyle[z.style] || C.white
+                  : variant === "browse" && !occupied
+                    ? "#f4f3eb"
+                    : C.white;
+
+            if (layout.mode === "photo") {
+              const pad = mini ? 1 : 1.5;
+              const rx = mini ? 3 : 7;
+              const rectX = x + pad;
+              const rectY = y + pad;
+              const rectW = Math.max(4, w - pad * 2);
+              const rectH = Math.max(4, h - pad * 2);
+              const photoFill = isSelected
+                ? "rgba(255, 220, 105, 0.36)"
+                : isSecondary
+                  ? "rgba(203, 223, 240, 0.42)"
+                  : mini
+                    ? "rgba(255, 254, 250, 0.22)"
+                    : "rgba(255, 254, 250, 0.14)";
+              return (
+                <G key={z.id}>
+                  <Rect
+                    x={rectX}
+                    y={rectY}
+                    width={rectW}
+                    height={rectH}
+                    rx={rx}
+                    fill="none"
+                    stroke="rgba(255, 254, 250, 0.88)"
+                    strokeWidth={mini ? 2 : 3.2}
+                  />
+                  <Rect
+                    x={rectX}
+                    y={rectY}
+                    width={rectW}
+                    height={rectH}
+                    rx={rx}
+                    fill={photoFill}
+                    stroke={
+                      isSelected || isSecondary
+                        ? C.ink
+                        : "rgba(51, 55, 47, 0.9)"
+                    }
+                    strokeWidth={
+                      isSelected || isSecondary
+                        ? mini
+                          ? 1.5
+                          : 2.1
+                        : mini
+                          ? 1
+                          : 1.5
+                    }
+                  />
+                  {mini && stat && (stat.hasExpiry || stat.hasLow) && (
+                    <Circle
+                      cx={x + w - 4}
+                      cy={y + 4}
+                      r={2.5}
+                      fill={stat.hasExpiry ? "#d86e55" : "#d6a83a"}
+                    />
+                  )}
+                </G>
+              );
+            }
 
             if (layout.mode === "board") {
               const pad = mini ? 1 : 1.5;
@@ -694,7 +971,15 @@ export const UnitDiagram = memo(function UnitDiagram({
                     rx={rx}
                     fill={fill}
                     stroke={C.line}
-                    strokeWidth={isSelected ? (mini ? 1.5 : 2) : mini ? 1 : 1.4}
+                    strokeWidth={
+                      isSelected || isSecondary
+                        ? mini
+                          ? 1.5
+                          : 2
+                        : mini
+                          ? 1
+                          : 1.4
+                    }
                   />
                   <ZoneStyleDecor
                     zone={z}
@@ -743,7 +1028,11 @@ export const UnitDiagram = memo(function UnitDiagram({
           {layout.mode === "partition" &&
             !mini &&
             zones
-              .filter((z) => z.id === selectedZoneId)
+              .filter(
+                (z) =>
+                  z.id === selectedZoneId ||
+                  (Boolean(secondaryZoneId) && z.id === secondaryZoneId),
+              )
               .map((z) => (
                 <Rect
                   key={"sel-" + z.id}
@@ -756,6 +1045,19 @@ export const UnitDiagram = memo(function UnitDiagram({
                   strokeWidth={2.2}
                 />
               ))}
+          {drawDraft && (
+            <Rect
+              x={drawDraft.x * innerW}
+              y={drawDraft.y * innerH}
+              width={Math.max(4, drawDraft.w * innerW)}
+              height={Math.max(4, drawDraft.h * innerH)}
+              rx={7}
+              fill="rgba(255, 220, 105, 0.28)"
+              stroke={C.ink}
+              strokeWidth={2}
+              strokeDasharray="6 4"
+            />
+          )}
         </Svg>
 
         {!mini && layout.mode === "partition" && (
@@ -775,6 +1077,11 @@ export const UnitDiagram = memo(function UnitDiagram({
               const w = z.w * innerW;
               const h = z.h * innerH;
               const selected = z.id === selectedZoneId;
+              const secondary =
+                !selected &&
+                Boolean(secondaryZoneId) &&
+                z.id === secondaryZoneId;
+              const highlighted = selected || secondary;
               const stat = zoneStats?.[z.id];
               const compact = w < 64 || h < 42;
               const fontSize = compact ? 10 : 12;
@@ -798,9 +1105,12 @@ export const UnitDiagram = memo(function UnitDiagram({
                   {w >= 26 && h >= 20 && (
                     <T
                       size={fontSize}
-                      w={selected ? "800" : "700"}
+                      w={highlighted ? "800" : "700"}
                       color={
-                        variant === "browse" && stat && stat.count === 0 && !selected
+                        variant === "browse" &&
+                        stat &&
+                        stat.count === 0 &&
+                        !highlighted
                           ? C.muted
                           : C.ink
                       }
@@ -865,25 +1175,49 @@ export const UnitDiagram = memo(function UnitDiagram({
           </View>
         )}
 
-        {!mini && layout.mode === "board" && (
+        {!mini && (layout.mode === "board" || layout.mode === "photo") && (
           <View
             pointerEvents="box-none"
-            style={{
-              position: "absolute",
-              left: borderW,
-              top: borderW,
-              width: innerW,
-              height: innerH,
-            }}
+            style={
+              photoLayout
+                ? photoBounds
+                : {
+                    position: "absolute",
+                    left: borderW,
+                    top: borderW,
+                    width: innerW,
+                    height: innerH,
+                  }
+            }
           >
+            {variant === "edit" && layout.mode === "photo" && (
+              <View
+                {...drawPan.panHandlers}
+                accessibilityLabel="在照片上拖动框选新区域"
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  top: 0,
+                  width: innerW,
+                  height: innerH,
+                  zIndex: 0,
+                }}
+              />
+            )}
             {zones.map((z) => (
-              <BoardZoneOverlay
+              <FreeformZoneOverlay
                 key={z.id}
                 zone={z}
                 innerW={innerW}
                 innerH={innerH}
                 selected={z.id === selectedZoneId}
+                secondary={
+                  z.id !== selectedZoneId &&
+                  Boolean(secondaryZoneId) &&
+                  z.id === secondaryZoneId
+                }
                 editMode={variant === "edit"}
+                isPhoto={layout.mode === "photo"}
                 stat={zoneStats?.[z.id]}
                 onSelect={() => onSelectZone?.(z.id)}
                 onMove={(nx, ny) => onMoveBoardZone?.(z.id, nx, ny)}

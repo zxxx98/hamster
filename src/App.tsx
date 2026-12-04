@@ -79,6 +79,7 @@ import {
   normalizeTags,
   getItemNote,
   getItemTags,
+  formatItemLocation,
   type TagOp,
   type ServiceId,
   hasDomesticBarcodeConfig,
@@ -125,9 +126,11 @@ import {
   renameUnitInSpace,
   saveUnitLayout,
   deleteUnitLayout,
+  swapZoneItems,
+  moveGroupItems,
 } from "./db";
 import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
-import { identify, suggestItemNote } from "./sync";
+import { identify, recognizeUnitLayout, suggestItemNote } from "./sync";
 import { matchesItemQuery, noteSnippet, quickSymptoms } from "./search";
 import { findBarcodeStock, lookupBarcode } from "./barcode";
 import {
@@ -642,6 +645,7 @@ export default function App({
         mergeMap?: Record<string, string>,
       ) => void;
     } | null>(null),
+    [returnToCanvas, setReturnToCanvas] = useState(false),
     [entryPreset, setEntryPreset] = useState<{
       room: string;
       place: string;
@@ -928,6 +932,7 @@ export default function App({
     backAI(false);
     backScan(false);
     backServices(false);
+    setReturnToCanvas(false);
     setModalKbInset(0);
     setModal(null);
     setEntryPreset(null);
@@ -1032,6 +1037,9 @@ export default function App({
       setModal("ai");
     };
     modalBackLabel = "返回 AI 识物";
+  } else if (shownModal === "configAI" && returnToCanvas) {
+    modalBack = close;
+    modalBackLabel = "返回布局编辑";
   } else if (shownModal === "barcode" && returnScan) {
     modalBack = () => {
       Keyboard.dismiss();
@@ -1115,7 +1123,7 @@ export default function App({
   }, []);
   useEffect(() => {
     const back = () => {
-      if (canvasTargetRef.current) {
+      if (canvasTargetRef.current && !returnToCanvas) {
         Keyboard.dismiss();
         setCanvasTarget(null);
         return true;
@@ -1151,7 +1159,7 @@ export default function App({
     };
     const sub = BackHandler.addEventListener("hardwareBackPress", back);
     return () => sub.remove();
-  }, [modal, purchaseStep, tab, close, go, backPurchase]);
+  }, [modal, purchaseStep, tab, close, go, backPurchase, returnToCanvas]);
   const liveItems = useMemo(
       () => items.filter((i) => !i.deleted).sort((a, b) => b.updated - a.updated),
       [items],
@@ -1506,6 +1514,7 @@ export default function App({
       backAI(false);
       backScan(false);
       backServices(false);
+      setReturnToCanvas(false);
       if (m === "update") setStartupUpdate(false);
       setModal(m);
     },
@@ -1795,6 +1804,9 @@ export default function App({
                   room={drillRoom}
                   unitName={spaceDrill.unit}
                   existingNames={roomUnits}
+                  allRooms={allRooms}
+                  spacePlaces={spacePlaces}
+                  allUnitLayouts={liveLayouts}
                   layoutRecord={layoutByUnitKey.get(
                     unitKey(drillRoom, spaceDrill.unit),
                   )}
@@ -1840,6 +1852,39 @@ export default function App({
                       updated: Date.now(),
                     });
                     message(`已归入「${zoneName}」`);
+                  }}
+                  onSwapZones={async (zoneA, zoneB) => {
+                    const unit = spaceDrill.unit || "";
+                    const res = await runSerialized(() =>
+                      swapZoneItems(drillRoom, unit, zoneA, zoneB),
+                    );
+                    setItems(res.items);
+                    message(`已互换「${zoneA.name}」与「${zoneB.name}」的物品`);
+                  }}
+                  onMoveItems={async (source, target) => {
+                    const unit = spaceDrill.unit || "";
+                    const res = await runSerialized(() =>
+                      moveGroupItems(
+                        {
+                          room: drillRoom,
+                          place: unit,
+                          zoneId: source.zoneId,
+                        },
+                        target,
+                      ),
+                    );
+                    setItems(res.items);
+                    setSpaces(res.spaces);
+                    const loc = formatItemLocation({
+                      room: target.room,
+                      place: target.place,
+                      zoneName: target.zoneName,
+                    });
+                    message(
+                      res.movedCount > 0
+                        ? `已将 ${res.movedCount} 种物品移至「${loc}」`
+                        : "没有可搬移的物品",
+                    );
                   }}
                   onItem={detail}
                 />
@@ -2054,7 +2099,7 @@ export default function App({
           style={{
             position: "absolute",
             inset: 0,
-            zIndex: 10,
+            zIndex: returnToCanvas && shownModal === "configAI" ? 30 : 10,
           }}
           contentStyle={{ justifyContent: "flex-end" }}
           backdrop={
@@ -2316,6 +2361,8 @@ export default function App({
                     if (returnAI) {
                       backAI(false);
                       setModal("ai");
+                    } else if (returnToCanvas) {
+                      close();
                     } else {
                       finishServiceEdit();
                     }
@@ -2505,6 +2552,23 @@ export default function App({
               i.room === canvasTarget.room && i.place === canvasTarget.unit,
           )}
           initialOpenTemplates={canvasTarget.openTemplates}
+          aiConfigured={aiConfigured}
+          onRecognizeLayout={(photoData, modeHint, signal) =>
+            recognizeUnitLayout(photoData, s, {
+              room: canvasTarget.room,
+              unitName: canvasTarget.unit,
+              modeHint,
+              signal,
+            })
+          }
+          onOpenAIConfig={() => {
+            Keyboard.dismiss();
+            setReturnToCanvas(true);
+            backAI(false);
+            backScan(false);
+            backServices(false);
+            setModal("configAI");
+          }}
           onCancel={() => setCanvasTarget(null)}
           onSave={(record, mergeMap) => {
             writes.current = writes.current

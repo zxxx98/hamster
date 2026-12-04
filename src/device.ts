@@ -2,7 +2,11 @@ import * as SecureStore from "expo-secure-store";
 import * as Notifications from "expo-notifications";
 import * as Picker from "expo-image-picker";
 import { Platform } from "react-native";
-import { compressPhotoForAI, saveCompressedItemImage } from "./assets";
+import {
+  compressPhotoForAI,
+  saveCompressedItemImage,
+  saveCompressedLayoutImage,
+} from "./assets";
 import { getMeta, setMeta, upsertAsset } from "./db";
 import { Item, daysLeft, needsStock } from "./model";
 
@@ -120,4 +124,18 @@ export async function pickItemImage(camera: boolean): Promise<string | null> {
   const asset = await saveCompressedItemImage(a.uri, a.width, a.height);
   await upsertAsset(asset);
   return asset.assetId;
+}
+
+export async function pickLayoutPhoto(
+  camera: boolean,
+): Promise<{ assetId: string; width: number; height: number } | null> {
+  const a = await captureImage(camera);
+  if (!a) return null;
+  const saved = await saveCompressedLayoutImage(a.uri, a.width, a.height);
+  await upsertAsset(saved.asset);
+  return {
+    assetId: saved.asset.assetId,
+    width: saved.width,
+    height: saved.height,
+  };
 }

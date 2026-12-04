@@ -63,6 +63,7 @@ import { getLocalAssetsSummary } from "./assets";
 import {
   ImportMode,
   ParsedBackup,
+  collectReferencedAssetIds,
   formatLocalDateTime,
   pickAndParseBackupFile,
   planImport,
@@ -1842,7 +1843,7 @@ export function DataTransferModal({
 
   useEffect(() => {
     let active = true;
-    const ids = liveItems.map((i) => i.imageAssetId).filter(Boolean);
+    const ids = [...collectReferencedAssetIds(liveItems, liveLayouts)];
     if (ids.length === 0) {
       setAssetSummary({ count: 0, totalBytes: 0 });
       return;
@@ -1857,7 +1858,7 @@ export function DataTransferModal({
     return () => {
       active = false;
     };
-  }, [liveItems]);
+  }, [liveItems, liveLayouts]);
 
   const importPlan = useMemo(
     () =>

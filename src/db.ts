@@ -1079,6 +1079,172 @@ export function createDbRepo(openAdapter: () => Promise<SqliteAdapter>) {
       return { items, unitLayouts };
     },
 
+    async swapZoneItems(
+      room: string,
+      unitName: string,
+      zoneA: { id: string; name: string },
+      zoneB: { id: string; name: string },
+      now = Date.now(),
+    ): Promise<{ items: Item[]; movedAtoB: number; movedBtoA: number }> {
+      const db = await getDb();
+      const cleanRoom = room.trim();
+      const cleanUnit = unitName.trim();
+      const idA = zoneA.id.trim();
+      const nameA = zoneA.name.trim();
+      const idB = zoneB.id.trim();
+      const nameB = zoneB.name.trim();
+      let movedAtoB = 0;
+      let movedBtoA = 0;
+
+      if (cleanRoom && cleanUnit && idA && idB && idA !== idB) {
+        await db.withTransactionAsync(async (tx) => {
+          const liveItems = (await fetchAllItems(tx)).filter(
+            (i) =>
+              !i.deleted &&
+              !i.pendingLocation &&
+              i.room === cleanRoom &&
+              i.place === cleanUnit,
+          );
+          for (const it of liveItems) {
+            if (it.zoneId === idA) {
+              await writeItemRow(
+                tx,
+                {
+                  ...it,
+                  zoneId: idB,
+                  zoneName: nameB,
+                  updated: now,
+                  dirty: true,
+                },
+                true,
+              );
+              movedAtoB++;
+            } else if (it.zoneId === idB) {
+              await writeItemRow(
+                tx,
+                {
+                  ...it,
+                  zoneId: idA,
+                  zoneName: nameA,
+                  updated: now,
+                  dirty: true,
+                },
+                true,
+              );
+              movedBtoA++;
+            }
+          }
+        });
+      }
+
+      const items = await fetchAllItems(db);
+      return { items, movedAtoB, movedBtoA };
+    },
+
+    async moveGroupItems(
+      source: { room: string; place: string; zoneId?: string },
+      target: {
+        room: string;
+        place: string;
+        zoneId?: string;
+        zoneName?: string;
+      },
+      now = Date.now(),
+    ): Promise<{
+      items: Item[];
+      spaces: SpaceRecord[];
+      movedCount: number;
+    }> {
+      const db = await getDb();
+      const srcRoom = source.room.trim();
+      const srcPlace = source.place.trim();
+      const srcZoneId = (source.zoneId || "").trim();
+      const dstRoom = target.room.trim();
+      const dstPlace = target.place.trim();
+      const dstZoneId = (target.zoneId || "").trim();
+      const dstZoneName = dstZoneId ? (target.zoneName || "").trim() : "";
+      let movedCount = 0;
+
+      const sameTarget =
+        srcRoom === dstRoom &&
+        srcPlace === dstPlace &&
+        srcZoneId === dstZoneId;
+
+      if (srcRoom && dstRoom && !sameTarget) {
+        await db.withTransactionAsync(async (tx) => {
+          const allSpaces = await fetchAllSpaces(tx);
+          const existingSpace = allSpaces.find((s) => s.name === dstRoom);
+          if (existingSpace) {
+            const nextPlaces = dstPlace
+              ? normalizePlaces([...existingSpace.places, dstPlace])
+              : existingSpace.places;
+            if (
+              existingSpace.deleted ||
+              !samePlaces(existingSpace.places, nextPlaces)
+            ) {
+              await writeSpaceRow(
+                tx,
+                {
+                  ...existingSpace,
+                  places: nextPlaces,
+                  deleted: false,
+                  updated: now,
+                },
+                true,
+              );
+            }
+          } else {
+            const maxOrder = allSpaces
+              .filter((s) => !s.deleted)
+              .reduce((max, s) => Math.max(max, s.sortOrder), -1);
+            await writeSpaceRow(
+              tx,
+              {
+                name: dstRoom,
+                places: dstPlace ? [dstPlace] : [],
+                sortOrder: maxOrder + 1,
+                deleted: false,
+                updated: now,
+                serverSeq: 0,
+              },
+              true,
+            );
+          }
+
+          const liveItems = (await fetchAllItems(tx)).filter(
+            (i) =>
+              !i.deleted &&
+              !i.pendingLocation &&
+              i.room === srcRoom &&
+              i.place === srcPlace &&
+              (!srcZoneId || i.zoneId === srcZoneId),
+          );
+          for (const it of liveItems) {
+            await writeItemRow(
+              tx,
+              {
+                ...it,
+                room: dstRoom,
+                place: dstPlace,
+                zoneId: dstZoneId,
+                zoneName: dstZoneName,
+                updated: now,
+                dirty: true,
+              },
+              true,
+            );
+            movedCount++;
+          }
+        });
+      }
+
+      const [items, spaces] = await Promise.all([
+        fetchAllItems(db),
+        fetchAllSpaces(db),
+      ]);
+      return { items, spaces, movedCount };
+    },
+
     async savePresetTagsWithOps(
       nextPresetTags: string[],
       ops: TagOp[],
@@ -1564,6 +1730,8 @@ export const addUnitToSpace = defaultRepo.addUnitToSpace;
 export const renameUnitInSpace = defaultRepo.renameUnitInSpace;
 export const saveUnitLayout = defaultRepo.saveUnitLayout;
 export const deleteUnitLayout = defaultRepo.deleteUnitLayout;
+export const swapZoneItems = defaultRepo.swapZoneItems;
+export const moveGroupItems = defaultRepo.moveGroupItems;
 export const savePresetTagsWithOps = defaultRepo.savePresetTagsWithOps;
 export const importBackupData = defaultRepo.importBackupData;
 export const upsertAsset = defaultRepo.upsertAsset;

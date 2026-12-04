@@ -135,12 +135,14 @@ export async function compressPhotoForAI(
   return { base64: res.base64, mime: "image/jpeg" };
 }
 
-export async function saveCompressedItemImage(
+async function saveCompressedAssetImage(
   sourceUri: string,
+  maxEdge: number,
+  compress: number,
   width?: number,
   height?: number,
-): Promise<AssetRecord> {
-  const res = await resizeAndSaveJpeg(sourceUri, 720, 0.75, {
+): Promise<{ asset: AssetRecord; width: number; height: number }> {
+  const res = await resizeAndSaveJpeg(sourceUri, maxEdge, compress, {
     width,
     height,
     base64: true,
@@ -157,16 +159,43 @@ export async function saveCompressedItemImage(
     }
     notifyAssetReady(assetId);
     return {
-      assetId,
-      mime: "image/jpeg",
-      byteSize: bytes.byteLength,
-      localUri: targetUri,
-      uploaded: false,
-      createdAt: Date.now(),
+      asset: {
+        assetId,
+        mime: "image/jpeg",
+        byteSize: bytes.byteLength,
+        localUri: targetUri,
+        uploaded: false,
+        createdAt: Date.now(),
+      },
+      width: res.width,
+      height: res.height,
     };
   } finally {
     await FileSystem.deleteAsync(res.uri, { idempotent: true }).catch(() => {});
   }
+}
+
+export async function saveCompressedItemImage(
+  sourceUri: string,
+  width?: number,
+  height?: number,
+): Promise<AssetRecord> {
+  const saved = await saveCompressedAssetImage(
+    sourceUri,
+    720,
+    0.75,
+    width,
+    height,
+  );
+  return saved.asset;
+}
+
+export async function saveCompressedLayoutImage(
+  sourceUri: string,
+  width?: number,
+  height?: number,
+): Promise<{ asset: AssetRecord; width: number; height: number }> {
+  return saveCompressedAssetImage(sourceUri, 1080, 0.78, width, height);
 }
 
 export async function hasLocalAsset(assetId: string): Promise<boolean> {

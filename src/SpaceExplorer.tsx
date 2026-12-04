@@ -3,6 +3,8 @@ import { Keyboard, ScrollView, View } from "react-native";
 import {
   Archive,
   ArrowLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
   ChevronRight,
   LayoutGrid,
   Pencil,
@@ -19,7 +21,7 @@ import {
   unitKey,
 } from "./unitLayout";
 import { UnitDiagram, ZoneStat } from "./UnitDiagram";
-import { Btn, C, Circle, Empty, Field, Primary, T, between, box, row } from "./ui";
+import { Btn, C, Chip, Circle, Empty, Field, Primary, T, between, box, row } from "./ui";
 
 export function PendingPlacementView({
   items,
@@ -540,10 +542,136 @@ export function RoomUnitsView({
   );
 }
 
+function CrossUnitTargetPicker({
+  allRooms,
+  dstRoom,
+  dstRoomUnits,
+  dstPlace,
+  dstLayout,
+  dstLayoutZones,
+  dstZoneId,
+  dstZoneName,
+  frame,
+  sourceName,
+  itemCount,
+  transferError,
+  transferBusy,
+  onSelectRoom,
+  onChangePlace,
+  onToggleZone,
+  onConfirm,
+}: {
+  allRooms: string[];
+  dstRoom: string;
+  dstRoomUnits: string[];
+  dstPlace: string;
+  dstLayout?: UnitLayoutRecord;
+  dstLayoutZones: ReturnType<typeof resolveUnitZones>;
+  dstZoneId: string;
+  dstZoneName: string;
+  frame: number;
+  sourceName: string;
+  itemCount: number;
+  transferError: string;
+  transferBusy: boolean;
+  onSelectRoom: (r: string) => void;
+  onChangePlace: (p: string) => void;
+  onToggleZone: (zoneId: string, zoneName: string) => void;
+  onConfirm: () => void;
+}) {
+  const cleanDstPlace = dstPlace.trim();
+  return (
+    <>
+      <View style={{ gap: 7 }}>
+        <T size={12} w="700">
+          目标空间
+        </T>
+        <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+          {allRooms.map((r) => (
+            <Chip
+              key={r}
+              title={r}
+              active={dstRoom === r}
+              onPress={() => onSelectRoom(r)}
+            />
+          ))}
+        </View>
+      </View>
+
+      <View style={{ gap: 7 }}>
+        {dstRoomUnits.length > 0 && (
+          <>
+            <T size={12} w="700">
+              目标单元
+            </T>
+            <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+              {dstRoomUnits.map((u) => (
+                <Chip
+                  key={u}
+                  title={u}
+                  active={cleanDstPlace === u}
+                  onPress={() => onChangePlace(u)}
+                />
+              ))}
+            </View>
+          </>
+        )}
+        <Field
+          label={dstRoomUnits.length > 0 ? "或输入新单元名称" : "目标单元"}
+          placeholder="例如 储物柜、真空压缩袋"
+          value={dstPlace}
+          onChange={onChangePlace}
+        />
+      </View>
+
+      {dstLayout && dstLayoutZones.length > 0 && (
+        <View style={{ gap: 7 }}>
+          <T size={12} w="700">
+            点选目标内部区域（选填）
+          </T>
+          <UnitDiagram
+            layout={dstLayout.layout}
+            aspectW={dstLayout.aspectW}
+            aspectH={dstLayout.aspectH}
+            width={Math.max(180, frame - 68)}
+            maxHeight={180}
+            variant="browse"
+            selectedZoneId={dstZoneId}
+            onSelectZone={(zid) => {
+              const z = dstLayoutZones.find((item) => item.id === zid);
+              if (z) onToggleZone(z.id, z.name);
+            }}
+          />
+          {!!dstZoneName && (
+            <T size={12} color={C.muted}>
+              已选目标区域：{dstZoneName}
+            </T>
+          )}
+        </View>
+      )}
+
+      {!!transferError && (
+        <T size={12} color={C.red}>
+          {transferError}
+        </T>
+      )}
+      <View style={{ gap: 6 }}>
+        <T size={12} color={C.muted}>
+          将从「{sourceName}」搬出 {itemCount} 种物品
+        </T>
+        <Primary label="确认搬移" loading={transferBusy} onPress={onConfirm} />
+      </View>
+    </>
+  );
+}
+
 export function UnitDetailView({
   room,
   unitName,
   existingNames,
+  allRooms,
+  spacePlaces,
+  allUnitLayouts,
   layoutRecord,
   items,
   days,
@@ -554,11 +682,16 @@ export function UnitDetailView({
   onRenameUnit,
   onQuickAdd,
   onAssignZone,
+  onSwapZones,
+  onMoveItems,
   onItem,
 }: {
   room: string;
   unitName: string;
   existingNames: string[];
+  allRooms: string[];
+  spacePlaces: Record<string, string[]>;
+  allUnitLayouts: UnitLayoutRecord[];
   layoutRecord?: UnitLayoutRecord;
   items: Item[];
   days: number;
@@ -569,12 +702,38 @@ export function UnitDetailView({
   onRenameUnit: (nextName: string) => void;
   onQuickAdd: (zone?: { zoneId: string; zoneName: string }) => void;
   onAssignZone: (item: Item, zoneId: string, zoneName: string) => void;
+  onSwapZones: (
+    zoneA: { id: string; name: string },
+    zoneB: { id: string; name: string },
+  ) => Promise<void>;
+  onMoveItems: (
+    source: { zoneId?: string; zoneName?: string },
+    target: {
+      room: string;
+      place: string;
+      zoneId?: string;
+      zoneName?: string;
+    },
+  ) => Promise<void>;
   onItem: (item: Item) => void;
 }) {
   const [selectedZoneId, setSelectedZoneId] = useState(initialZoneId || "");
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState(unitName);
   const [renameError, setRenameError] = useState("");
+  const [transfer, setTransfer] = useState<{
+    mode: "swap" | "moveSameUnit" | "moveCrossUnit";
+    sourceZoneId: string;
+  } | null>(null);
+  const [targetZoneId, setTargetZoneId] = useState("");
+  const [dstRoom, setDstRoom] = useState(room);
+  const [dstPlace, setDstPlace] = useState("");
+  const [dstZoneId, setDstZoneId] = useState("");
+  const [dstZoneName, setDstZoneName] = useState("");
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferError, setTransferError] = useState("");
+  const transferBusyRef = useRef(false);
+  const transferMode = transfer?.mode;
 
   const zones = useMemo(
     () => (layoutRecord ? resolveUnitZones(layoutRecord.layout) : []),
@@ -598,6 +757,16 @@ export function UnitDetailView({
     setRenameError("");
   }, [unitName]);
 
+  useEffect(() => {
+    setTransfer(null);
+    setTargetZoneId("");
+    setDstRoom(room);
+    setDstPlace("");
+    setDstZoneId("");
+    setDstZoneName("");
+    setTransferError("");
+  }, [room, unitName, layoutRecord?.id]);
+
   const unitItems = useMemo(
     () =>
       items.filter(
@@ -613,10 +782,15 @@ export function UnitDetailView({
     () => buildZoneStats(unitItems, days),
     [unitItems, days],
   );
+  const activeZoneId = transfer?.sourceZoneId ?? selectedZoneId;
   const selectedZone = useMemo(
-    () => zones.find((z) => z.id === selectedZoneId),
-    [zones, selectedZoneId],
+    () => zones.find((z) => z.id === activeZoneId),
+    [zones, activeZoneId],
   );
+
+  useEffect(() => {
+    if (transfer?.sourceZoneId && !selectedZone) setTransfer(null);
+  }, [transfer?.sourceZoneId, selectedZone]);
 
   const validZoneIds = useMemo(() => new Set(zones.map((z) => z.id)), [zones]);
   const unzonedItems = useMemo(
@@ -642,6 +816,171 @@ export function UnitDetailView({
   const cmSummary = layoutRecord
     ? formatCmSummary(layoutRecord.widthCm, layoutRecord.heightCm)
     : "";
+
+  const swapOrMoveTargetZone = useMemo(
+    () => zones.find((z) => z.id === targetZoneId),
+    [zones, targetZoneId],
+  );
+
+  const dstRoomUnits = useMemo(
+    () => [
+      ...new Set([
+        ...(spacePlaces[dstRoom] || []),
+        ...allUnitLayouts
+          .filter((l) => !l.deleted && l.room === dstRoom)
+          .map((l) => l.name),
+        ...items
+          .filter((i) => i.room === dstRoom && i.place.trim())
+          .map((i) => i.place.trim()),
+      ]),
+    ],
+    [spacePlaces, allUnitLayouts, items, dstRoom],
+  );
+
+  const cleanDstPlace = dstPlace.trim();
+  const dstLayout = useMemo(
+    () =>
+      dstRoom && cleanDstPlace
+        ? allUnitLayouts.find(
+            (l) => !l.deleted && l.room === dstRoom && l.name === cleanDstPlace,
+          )
+        : undefined,
+    [allUnitLayouts, dstRoom, cleanDstPlace],
+  );
+  const dstLayoutZones = useMemo(
+    () => (dstLayout ? resolveUnitZones(dstLayout.layout) : []),
+    [dstLayout],
+  );
+
+  function closeTransfer() {
+    if (transferBusyRef.current) return;
+    setTransfer(null);
+    setTargetZoneId("");
+    setTransferError("");
+  }
+
+  function startSwapMode() {
+    if (!selectedZone || zones.length < 2) return;
+    setTransferError("");
+    setTargetZoneId("");
+    setTransfer({ mode: "swap", sourceZoneId: selectedZone.id });
+  }
+
+  function startMoveMode() {
+    setTransferError("");
+    setTargetZoneId("");
+    const defaultDstRoom =
+      layoutRecord && zones.length >= 2
+        ? room
+        : allRooms.find((r) => r !== room) || room;
+    setDstRoom(defaultDstRoom);
+    setDstPlace("");
+    setDstZoneId("");
+    setDstZoneName("");
+    setTransfer({
+      mode: selectedZone && zones.length >= 2 ? "moveSameUnit" : "moveCrossUnit",
+      sourceZoneId: selectedZone?.id ?? "",
+    });
+  }
+
+  async function confirmSwap() {
+    if (!selectedZone || !swapOrMoveTargetZone || transferBusyRef.current) return;
+    transferBusyRef.current = true;
+    setTransferBusy(true);
+    setTransferError("");
+    try {
+      await onSwapZones(
+        { id: selectedZone.id, name: selectedZone.name },
+        { id: swapOrMoveTargetZone.id, name: swapOrMoveTargetZone.name },
+      );
+      setSelectedZoneId(swapOrMoveTargetZone.id);
+      setTransfer(null);
+      setTargetZoneId("");
+    } catch (e) {
+      setTransferError(
+        e instanceof Error ? e.message : "互换失败，请稍后重试",
+      );
+    } finally {
+      transferBusyRef.current = false;
+      setTransferBusy(false);
+    }
+  }
+
+  async function confirmSameUnitMove() {
+    if (!selectedZone || !swapOrMoveTargetZone || transferBusyRef.current) return;
+    transferBusyRef.current = true;
+    setTransferBusy(true);
+    setTransferError("");
+    try {
+      await onMoveItems(
+        { zoneId: selectedZone.id, zoneName: selectedZone.name },
+        {
+          room,
+          place: unitName,
+          zoneId: swapOrMoveTargetZone.id,
+          zoneName: swapOrMoveTargetZone.name,
+        },
+      );
+      setSelectedZoneId(swapOrMoveTargetZone.id);
+      setTransfer(null);
+      setTargetZoneId("");
+    } catch (e) {
+      setTransferError(
+        e instanceof Error ? e.message : "搬移失败，请稍后重试",
+      );
+    } finally {
+      transferBusyRef.current = false;
+      setTransferBusy(false);
+    }
+  }
+
+  async function confirmCrossUnitMove() {
+    if (!transfer || transferBusyRef.current) return;
+    const sourceZoneId = transfer.sourceZoneId;
+    if (sourceZoneId && !selectedZone) return;
+    const targetPlace = dstPlace.trim();
+    if (!dstRoom.trim()) {
+      setTransferError("请选择目标空间");
+      return;
+    }
+    if (!targetPlace) {
+      setTransferError("请选择或输入目标单元名称");
+      return;
+    }
+    if (
+      dstRoom.trim() === room &&
+      targetPlace === unitName &&
+      dstZoneId === sourceZoneId
+    ) {
+      setTransferError("目标位置与当前位置相同");
+      return;
+    }
+    transferBusyRef.current = true;
+    setTransferBusy(true);
+    setTransferError("");
+    try {
+      await onMoveItems(
+        selectedZone
+          ? { zoneId: selectedZone.id, zoneName: selectedZone.name }
+          : {},
+        {
+          room: dstRoom.trim(),
+          place: targetPlace,
+          zoneId: dstZoneId,
+          zoneName: dstZoneName,
+        },
+      );
+      setTransfer(null);
+      setTargetZoneId("");
+    } catch (e) {
+      setTransferError(
+        e instanceof Error ? e.message : "搬移失败，请稍后重试",
+      );
+    } finally {
+      transferBusyRef.current = false;
+      setTransferBusy(false);
+    }
+  }
 
   function submitRename() {
     const clean = renameVal.trim();
@@ -770,6 +1109,32 @@ export function UnitDetailView({
 
       {layoutRecord ? (
         <View style={{ gap: 14 }}>
+          {(transferMode === "swap" || transferMode === "moveSameUnit") &&
+            selectedZone && (
+              <View
+                style={{
+                  ...box,
+                  borderColor: "#d6c57a",
+                  backgroundColor: "#fff4cb",
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  ...between,
+                  gap: 8,
+                }}
+              >
+                <T size={12} w="700" style={{ flex: 1, minWidth: 0 }}>
+                  {transferMode === "swap"
+                    ? `点击图中另一格，与「${selectedZone.name}」互换物品`
+                    : `点击图中目标格，移入「${selectedZone.name}」的 ${visibleItems.length} 种物品`}
+                </T>
+                <Btn label="退出选择" onPress={closeTransfer}>
+                  <T size={12} w="700" color={C.muted}>
+                    取消
+                  </T>
+                </Btn>
+              </View>
+            )}
+
           <UnitDiagram
             layout={layoutRecord.layout}
             aspectW={layoutRecord.aspectW}
@@ -779,64 +1144,329 @@ export function UnitDetailView({
             widthCm={layoutRecord.widthCm}
             heightCm={layoutRecord.heightCm}
             variant="browse"
-            selectedZoneId={selectedZoneId}
-            zoneStats={zoneStats}
-            onSelectZone={(zid) =>
-              setSelectedZoneId((cur) => (cur === zid ? "" : zid))
+            selectedZoneId={activeZoneId}
+            secondaryZoneId={
+              transferMode === "swap" || transferMode === "moveSameUnit"
+                ? targetZoneId
+                : undefined
             }
+            zoneStats={zoneStats}
+            onSelectZone={(zid) => {
+              if (transferMode === "moveCrossUnit" || transferBusyRef.current) {
+                return;
+              }
+              if (transferMode === "swap" || transferMode === "moveSameUnit") {
+                if (zid === activeZoneId) return;
+                setTargetZoneId((cur) => (cur === zid ? "" : zid));
+                setTransferError("");
+                return;
+              }
+              setSelectedZoneId((cur) => (cur === zid ? "" : zid));
+            }}
           />
 
-          <View style={[between, { gap: 8 }]}>
-            <View style={[row, { gap: 8, flex: 1, minWidth: 0 }]}>
-              <T size={15} w="800" lines={1} style={{ flexShrink: 1 }}>
-                {selectedZone
-                  ? `${selectedZone.name} · ${visibleItems.length} 种 ${visibleQty} 件`
-                  : `全部区域 · ${unitItems.length} 种 ${totalQty} 件`}
-              </T>
-              {!!selectedZone && (
-                <Btn
-                  label="显示全部区域"
-                  onPress={() => setSelectedZoneId("")}
-                  style={{
-                    borderRadius: 10,
-                    borderWidth: 1,
-                    borderColor: "#d1d3c7",
-                    backgroundColor: C.white,
-                    paddingHorizontal: 8,
-                    paddingVertical: 3,
-                  }}
-                >
-                  <T size={11} color={C.muted} w="600">
-                    全部
-                  </T>
-                </Btn>
-              )}
-            </View>
-            <Btn
-              label={selectedZone ? "放入本格" : "放入单元"}
-              onPress={() =>
-                onQuickAdd(
-                  selectedZone
-                    ? { zoneId: selectedZone.id, zoneName: selectedZone.name }
-                    : undefined,
-                )
-              }
+          {transferMode === "swap" && selectedZone ? (
+            <View
               style={{
                 ...box,
-                borderRadius: 12,
-                backgroundColor: C.yellow,
-                paddingHorizontal: 11,
-                paddingVertical: 7,
-                ...row,
-                gap: 4,
-                flexShrink: 0,
+                backgroundColor: C.white,
+                padding: 14,
+                gap: 12,
               }}
             >
-              <Plus size={14} color={C.ink} />
-              <T size={12} w="800">
-                {selectedZone ? "放入本格" : "放入单元"}
-              </T>
-            </Btn>
+              <View style={between}>
+                <T size={15} w="800">
+                  两格互换物品
+                </T>
+                <Btn label="取消互换" onPress={closeTransfer}>
+                  <X size={16} color={C.muted} />
+                </Btn>
+              </View>
+              <View
+                style={{
+                  ...box,
+                  borderColor: "#d9dbd0",
+                  backgroundColor: C.paper,
+                  padding: 11,
+                  gap: 6,
+                }}
+              >
+                <T size={13} w="700">
+                  {selectedZone.name}（{zoneStats[selectedZone.id]?.count || 0} 种）
+                  {"  ⇄  "}
+                  {swapOrMoveTargetZone
+                    ? `${swapOrMoveTargetZone.name}（${zoneStats[swapOrMoveTargetZone.id]?.count || 0} 种）`
+                    : "请在上方点击另一格"}
+                </T>
+                <T size={12} color={C.muted}>
+                  互换后两格内的全部物品会自动对调位置，名称与数量保持不变。
+                </T>
+              </View>
+              {!!swapOrMoveTargetZone &&
+                (zoneStats[selectedZone.id]?.count || 0) === 0 &&
+                (zoneStats[swapOrMoveTargetZone.id]?.count || 0) === 0 && (
+                  <T size={12} color={C.muted}>
+                    这两个区域目前都没有物品，无需互换
+                  </T>
+                )}
+              {!!transferError && (
+                <T size={12} color={C.red}>
+                  {transferError}
+                </T>
+              )}
+              <Primary
+                label={
+                  swapOrMoveTargetZone
+                    ? `确认互换「${selectedZone.name}」与「${swapOrMoveTargetZone.name}」`
+                    : "请先在上方选择目标区域"
+                }
+                disabled={
+                  !swapOrMoveTargetZone ||
+                  ((zoneStats[selectedZone.id]?.count || 0) === 0 &&
+                    (zoneStats[swapOrMoveTargetZone.id]?.count || 0) === 0)
+                }
+                loading={transferBusy}
+                onPress={() => void confirmSwap()}
+              />
+            </View>
+          ) : (transferMode === "moveSameUnit" ||
+              transferMode === "moveCrossUnit") &&
+            selectedZone ? (
+            <View
+              style={{
+                ...box,
+                backgroundColor: C.white,
+                padding: 14,
+                gap: 12,
+              }}
+            >
+              <View style={between}>
+                <T size={15} w="800" style={{ flex: 1, minWidth: 0 }}>
+                  整格搬家 · 「{selectedZone.name}」（{visibleItems.length} 种）
+                </T>
+                <Btn label="取消搬家" onPress={closeTransfer}>
+                  <X size={16} color={C.muted} />
+                </Btn>
+              </View>
+
+              {zones.length >= 2 && (
+                <View
+                  style={{
+                    ...box,
+                    borderRadius: 11,
+                    borderColor: "#d1d3c7",
+                    backgroundColor: C.paper,
+                    padding: 3,
+                    ...row,
+                    gap: 4,
+                  }}
+                >
+                  {(
+                    [
+                      ["moveSameUnit", "移到本单元其他格"],
+                      ["moveCrossUnit", "移到其他空间/单元"],
+                    ] as const
+                  ).map(([modeKey, label]) => {
+                    const active = transferMode === modeKey;
+                    return (
+                      <Btn
+                        key={modeKey}
+                        label={label}
+                        disabled={transferBusy}
+                        onPress={() => {
+                          setTransfer((current) =>
+                            current ? { ...current, mode: modeKey } : current,
+                          );
+                          setTransferError("");
+                        }}
+                        style={{
+                          flex: 1,
+                          borderRadius: 8,
+                          paddingVertical: 7,
+                          alignItems: "center",
+                          backgroundColor: active ? C.ink : "transparent",
+                        }}
+                      >
+                        <T
+                          size={12}
+                          w={active ? "700" : "600"}
+                          color={active ? C.white : C.muted}
+                        >
+                          {label}
+                        </T>
+                      </Btn>
+                    );
+                  })}
+                </View>
+              )}
+
+              {transferMode === "moveSameUnit" ? (
+                <>
+                  <T size={12} color={C.muted}>
+                    {swapOrMoveTargetZone
+                      ? `目标：${swapOrMoveTargetZone.name}（当前 ${zoneStats[swapOrMoveTargetZone.id]?.count || 0} 种）`
+                      : "请点击上方结构图中的目标区域"}
+                  </T>
+                  {!!transferError && (
+                    <T size={12} color={C.red}>
+                      {transferError}
+                    </T>
+                  )}
+                  <Primary
+                    label={
+                      swapOrMoveTargetZone
+                        ? `确认移入「${swapOrMoveTargetZone.name}」`
+                        : "请先在上方选择目标区域"
+                    }
+                    disabled={!swapOrMoveTargetZone}
+                    loading={transferBusy}
+                    onPress={() => void confirmSameUnitMove()}
+                  />
+                </>
+              ) : (
+                <CrossUnitTargetPicker
+                  allRooms={allRooms}
+                  dstRoom={dstRoom}
+                  dstRoomUnits={dstRoomUnits}
+                  dstPlace={dstPlace}
+                  dstLayout={dstLayout}
+                  dstLayoutZones={dstLayoutZones}
+                  dstZoneId={dstZoneId}
+                  dstZoneName={dstZoneName}
+                  frame={frame}
+                  sourceName={selectedZone.name}
+                  itemCount={visibleItems.length}
+                  transferError={transferError}
+                  transferBusy={transferBusy}
+                  onSelectRoom={(r) => {
+                    setDstRoom(r);
+                    setDstPlace("");
+                    setDstZoneId("");
+                    setDstZoneName("");
+                    setTransferError("");
+                  }}
+                  onChangePlace={(p) => {
+                    setDstPlace(p);
+                    setDstZoneId("");
+                    setDstZoneName("");
+                    if (transferError) setTransferError("");
+                  }}
+                  onToggleZone={(zid, zname) => {
+                    if (dstZoneId === zid) {
+                      setDstZoneId("");
+                      setDstZoneName("");
+                    } else {
+                      setDstZoneId(zid);
+                      setDstZoneName(zname);
+                    }
+                  }}
+                  onConfirm={() => void confirmCrossUnitMove()}
+                />
+              )}
+            </View>
+          ) : null}
+
+          <View style={{ gap: 8 }}>
+            <View style={[between, { gap: 8 }]}>
+              <View style={[row, { gap: 8, flex: 1, minWidth: 0 }]}>
+                <T size={15} w="800" lines={1} style={{ flexShrink: 1 }}>
+                  {selectedZone
+                    ? `${selectedZone.name} · ${visibleItems.length} 种 ${visibleQty} 件`
+                    : `全部区域 · ${unitItems.length} 种 ${totalQty} 件`}
+                </T>
+                {!!selectedZone && (
+                  <Btn
+                    label="显示全部区域"
+                    disabled={transferBusy}
+                    onPress={() => {
+                      closeTransfer();
+                      setSelectedZoneId("");
+                    }}
+                    style={{
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: "#d1d3c7",
+                      backgroundColor: C.white,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                    }}
+                  >
+                    <T size={11} color={C.muted} w="600">
+                      全部
+                    </T>
+                  </Btn>
+                )}
+              </View>
+              <Btn
+                label={selectedZone ? "放入本格" : "放入单元"}
+                onPress={() =>
+                  onQuickAdd(
+                    selectedZone
+                      ? { zoneId: selectedZone.id, zoneName: selectedZone.name }
+                      : undefined,
+                  )
+                }
+                style={{
+                  ...box,
+                  borderRadius: 12,
+                  backgroundColor: C.yellow,
+                  paddingHorizontal: 11,
+                  paddingVertical: 7,
+                  ...row,
+                  gap: 4,
+                  flexShrink: 0,
+                }}
+              >
+                <Plus size={14} color={C.ink} />
+                <T size={12} w="800">
+                  {selectedZone ? "放入本格" : "放入单元"}
+                </T>
+              </Btn>
+            </View>
+
+            {selectedZone && !transferMode && (zones.length >= 2 || visibleItems.length > 0) && (
+              <View style={[row, { gap: 8 }]}>
+                {zones.length >= 2 && (
+                  <Btn
+                    label="与其他区域互换物品"
+                    onPress={startSwapMode}
+                    style={{
+                      ...box,
+                      borderColor: "#d1d3c7",
+                      backgroundColor: C.white,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      ...row,
+                      gap: 5,
+                    }}
+                  >
+                    <ArrowLeftRight size={13} color={C.ink} />
+                    <T size={12} w="700">
+                      两格互换
+                    </T>
+                  </Btn>
+                )}
+                <Btn
+                  label="整格搬家"
+                  disabled={visibleItems.length === 0}
+                  onPress={startMoveMode}
+                  style={{
+                    ...box,
+                    borderColor: "#d1d3c7",
+                    backgroundColor: C.white,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    ...row,
+                    gap: 5,
+                  }}
+                >
+                  <ArrowUpRight size={13} color={C.ink} />
+                  <T size={12} w="700">
+                    整格搬家
+                  </T>
+                </Btn>
+              </View>
+            )}
           </View>
 
           <ItemList
@@ -961,6 +1591,92 @@ export function UnitDetailView({
                   </T>
                 </Btn>
               </View>
+            </View>
+          )}
+
+          {!!unitName && unitItems.length > 0 && (
+            <View style={[between, { gap: 8 }]}>
+              <T size={14} w="800">
+                单元内物品 · {unitItems.length} 种
+              </T>
+              {transferMode !== "moveCrossUnit" && (
+                <Btn
+                  label="整单元搬家"
+                  onPress={startMoveMode}
+                  style={{
+                    ...box,
+                    borderColor: "#d1d3c7",
+                    backgroundColor: C.white,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    ...row,
+                    gap: 5,
+                  }}
+                >
+                  <ArrowUpRight size={13} color={C.ink} />
+                  <T size={12} w="700">
+                    整单元搬家
+                  </T>
+                </Btn>
+              )}
+            </View>
+          )}
+
+          {transferMode === "moveCrossUnit" && (
+            <View
+              style={{
+                ...box,
+                backgroundColor: C.white,
+                padding: 14,
+                gap: 12,
+              }}
+            >
+              <View style={between}>
+                <T size={15} w="800" style={{ flex: 1, minWidth: 0 }}>
+                  整单元搬家（{unitItems.length} 种物品）
+                </T>
+                <Btn label="取消搬家" onPress={closeTransfer}>
+                  <X size={16} color={C.muted} />
+                </Btn>
+              </View>
+              <CrossUnitTargetPicker
+                allRooms={allRooms}
+                dstRoom={dstRoom}
+                dstRoomUnits={dstRoomUnits}
+                dstPlace={dstPlace}
+                dstLayout={dstLayout}
+                dstLayoutZones={dstLayoutZones}
+                dstZoneId={dstZoneId}
+                dstZoneName={dstZoneName}
+                frame={frame}
+                sourceName={unitName}
+                itemCount={unitItems.length}
+                transferError={transferError}
+                transferBusy={transferBusy}
+                onSelectRoom={(r) => {
+                  setDstRoom(r);
+                  setDstPlace("");
+                  setDstZoneId("");
+                  setDstZoneName("");
+                  setTransferError("");
+                }}
+                onChangePlace={(p) => {
+                  setDstPlace(p);
+                  setDstZoneId("");
+                  setDstZoneName("");
+                  if (transferError) setTransferError("");
+                }}
+                onToggleZone={(zid, zname) => {
+                  if (dstZoneId === zid) {
+                    setDstZoneId("");
+                    setDstZoneName("");
+                  } else {
+                    setDstZoneId(zid);
+                    setDstZoneName(zname);
+                  }
+                }}
+                onConfirm={() => void confirmCrossUnitMove()}
+              />
             </View>
           )}
 

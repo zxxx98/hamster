@@ -15,18 +15,14 @@ import {
   ParsedBackup,
   buildBackupFilename,
   buildBackupZip,
+  collectReferencedAssetIds,
   extractDisplayFilename,
   formatLocalDateTime,
   parseBackupZip,
   planImport,
 } from "./backupCore";
 import { importBackupData, loadAllData, upsertAsset } from "./db";
-import {
-  Item,
-  PresetTagRecord,
-  SpaceRecord,
-  isValidAssetId,
-} from "./model";
+import { Item, PresetTagRecord, SpaceRecord } from "./model";
 import { UnitLayoutRecord } from "./unitLayout";
 import { CURRENT_VERSION } from "./updaterCore";
 
@@ -34,6 +30,7 @@ export {
   type ImportMode,
   type ParsedBackup,
   type ImportPlanSummary,
+  collectReferencedAssetIds,
   planImport,
   formatLocalDateTime,
 };
@@ -52,11 +49,7 @@ export async function prepareBackupZip(): Promise<{
 }> {
   const { items, spaces, presetTags, unitLayouts } = await loadAllData();
   const assetIds = [
-    ...new Set(
-      items
-        .filter((i) => !i.deleted && isValidAssetId(i.imageAssetId))
-        .map((i) => i.imageAssetId),
-    ),
+    ...collectReferencedAssetIds(items, unitLayouts),
   ];
   const assetFiles: Record<string, Uint8Array> = {};
   for (const assetId of assetIds) {
