@@ -298,3 +298,37 @@ jobs:
           files: |
             release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk
             release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk.sha256
+
+  upload-to-testappio:
+    needs: [check-version, build-and-release]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check TestApp.io configuration
+        id: testappio
+        env:
+          TESTAPPIO_API_TOKEN: ${{ secrets.TESTAPPIO_API_TOKEN }}
+          TESTAPPIO_APP_ID: ${{ secrets.TESTAPPIO_APP_ID }}
+        run: |
+          if [[ -z "$TESTAPPIO_API_TOKEN" || -z "$TESTAPPIO_APP_ID" ]]; then
+            echo "::notice::TestApp.io upload skipped. Configure TESTAPPIO_API_TOKEN and TESTAPPIO_APP_ID in Actions secrets to enable it."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download packaged APK
+        if: steps.testappio.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: wubu-v${{ needs.check-version.outputs.version }}-android-apk
+          path: release-artifacts
+
+      - name: Upload APK to TestApp.io
+        if: steps.testappio.outputs.enabled == 'true'
+        uses: testappio/github-action@43df762ad9488eb43785341171778e45fff8b8a0 # v5
+        with:
+          api_token: ${{ secrets.TESTAPPIO_API_TOKEN }}
+          app_id: ${{ secrets.TESTAPPIO_APP_ID }}
+          file: release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk
+          git_release_notes: 'false'
+          notify: 'false'
