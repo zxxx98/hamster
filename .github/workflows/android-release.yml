@@ -273,6 +273,17 @@ jobs:
           path: release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk*
           if-no-files-found: error
 
+      - name: Find release notes
+        id: release_notes
+        env:
+          APP_VERSION: ${{ needs.check-version.outputs.version }}
+          CUSTOM_RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          notes_path="release-notes/v${APP_VERSION}.md"
+          if [ -z "$CUSTOM_RELEASE_NOTES" ] && [ -f "$notes_path" ]; then
+            printf 'path=%s\n' "$notes_path" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         env:
@@ -282,7 +293,8 @@ jobs:
           name: 屋簿 WUBU ${{ needs.check-version.outputs.tag }}
           prerelease: ${{ needs.check-version.outputs.prerelease == 'true' }}
           body: ${{ inputs.release_notes }}
-          generate_release_notes: true
+          body_path: ${{ steps.release_notes.outputs.path }}
+          generate_release_notes: ${{ !inputs.release_notes && !steps.release_notes.outputs.path }}
           files: |
             release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk
             release-artifacts/wubu-v${{ needs.check-version.outputs.version }}-android.apk.sha256
