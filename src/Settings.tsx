@@ -28,6 +28,7 @@ import {
   AlertTriangle,
   ExternalLink,
   LayoutGrid,
+  Search,
 } from "lucide-react-native";
 import {
   C,
@@ -83,17 +84,30 @@ import { fetchReleaseChanges, parseReleaseNotes } from "./updaterCore";
 import { RemoteBackupPanel } from "./RemoteBackupPanel";
 import { downloadBackupLink } from "./remoteBackup";
 import { RemoteBackupConfig } from "./remoteBackupConfig";
+import {
+  defaultSymptomMappings,
+  normalizeSymptomTerms,
+  type SymptomMapping,
+} from "./search";
+
+export type SettingsPanel =
+  | "days"
+  | "spaces"
+  | "tags"
+  | "symptomMappings"
+  | "services"
+  | "backup"
+  | "update";
 type Props = {
   s: Settings;
   spacePlaces: Record<string, string[]>;
   unitLayoutCount?: number;
-  open: (
-    f: "days" | "spaces" | "tags" | "services" | "backup" | "update",
-  ) => void;
+  open: (panel: SettingsPanel) => void;
   toggle: () => void;
   count: number;
   tagCount: number;
   taggedItemCount: number;
+  symptomMappingCount: number;
   availableUpdate?: ReleaseInfo | null;
 };
 type SettingsRow = {
@@ -185,6 +199,7 @@ export const SettingsPage = memo(function SettingsPage({
   count,
   tagCount,
   taggedItemCount,
+  symptomMappingCount,
   availableUpdate,
 }: Props) {
   const spaceNames = Object.keys(spacePlaces);
@@ -207,6 +222,12 @@ export const SettingsPage = memo(function SettingsPage({
         ? `${tagCount} 个标签 · 已标记 ${taggedItemCount} 种物品`
         : "添加常用标签，便于跨空间筛选",
       fn: () => open("tags"),
+    },
+    {
+      icon: Search,
+      label: "药品搜索映射",
+      sub: `${symptomMappingCount} 组口语搜索词`,
+      fn: () => open("symptomMappings"),
     },
     {
       icon: Bell,
@@ -1227,6 +1248,148 @@ export function TagConfig({
         </T>
       )}
       <Primary label="保存标签配置" onPress={() => onSave(draftTags, ops)} />
+    </View>
+  );
+}
+
+type SymptomDraft = { name: string; related: string; shortcut: boolean };
+
+function symptomDrafts(mappings: SymptomMapping[]): SymptomDraft[] {
+  return mappings.map(({ terms: [name, ...related], shortcut }) => ({
+    name,
+    related: related.join("、"),
+    shortcut,
+  }));
+}
+
+export function SymptomMappingConfig({
+  mappings,
+  onSave,
+}: {
+  mappings: SymptomMapping[];
+  onSave: (next: SymptomMapping[]) => Promise<void>;
+}) {
+  const [drafts, setDrafts] = useState(() => symptomDrafts(mappings));
+  const [active, setActive] = useState(0);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const draft = drafts[active];
+
+  function updateDraft(changes: Partial<SymptomDraft>) {
+    setDrafts((prev) => prev.map((group, index) =>
+      index === active ? { ...group, ...changes } : group,
+    ));
+    setError("");
+  }
+
+  async function save() {
+    if (savingRef.current) return;
+    const names = new Set<string>();
+    const next: SymptomMapping[] = [];
+    for (const [index, group] of drafts.entries()) {
+      const [name] = normalizeSymptomTerms([group.name]);
+      const terms = normalizeSymptomTerms([name, ...group.related.split(/[、，,\r\n]+/)]);
+      let problem = "";
+      if (!name) problem = "请输入常用说法";
+      else if (terms.length < 2) problem = "请至少添加一个不同的关联词";
+      else if (names.has(name.toLowerCase())) problem = `常用说法「${name}」已存在`;
+      if (problem) {
+        setActive(index);
+        setError(problem);
+        return;
+      }
+      names.add(name.toLowerCase());
+      next.push({ terms, shortcut: group.shortcut });
+    }
+    savingRef.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(next);
+    } catch {
+      setError("映射保存失败，请检查设备存储空间后重试");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  return (
+    <View style={{ gap: 14 }}>
+      <T style={ss.hint}>搜索同组里的任意词，都可以找到包含其他关联词的物品。</T>
+      <View pointerEvents={saving ? "none" : "auto"} style={{ gap: 12 }}>
+        <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+          {drafts.map((group, index) => (
+            <Chip
+              key={index}
+              title={group.name.trim() || "未命名"}
+              active={index === active}
+              onPress={() => {
+                setActive(index);
+                setError("");
+              }}
+            />
+          ))}
+          <Chip
+            title="新增一组"
+            active={false}
+            onPress={() => {
+              setActive(drafts.length);
+              setDrafts([...drafts, { name: "", related: "", shortcut: false }]);
+              setError("");
+            }}
+          />
+        </View>
+        {draft && (
+          <View style={{ ...ss.card, padding: 14, gap: 12 }}>
+            <Field
+              label="常用说法"
+              value={draft.name}
+              placeholder="例如 拉肚子"
+              onChange={(name) => updateDraft({ name })}
+            />
+            <Field
+              label="关联词（用逗号、顿号或换行分隔）"
+              value={draft.related}
+              placeholder="例如 腹泻、止泻"
+              onChange={(related) => updateDraft({ related })}
+              multiline
+            />
+            <View style={[between, { gap: 8 }]}>
+              <T size={13} w="700" style={{ flex: 1 }}>在药品标签下显示快捷词</T>
+              <Switch
+                accessibilityLabel="在药品标签下显示快捷词"
+                value={draft.shortcut}
+                onValueChange={(shortcut) => updateDraft({ shortcut })}
+              />
+            </View>
+            <Btn
+              label="删除当前映射"
+              style={{ alignSelf: "flex-start", paddingVertical: 8 }}
+              onPress={() => {
+                setDrafts(drafts.filter((_, index) => index !== active));
+                setActive(Math.max(0, Math.min(active, drafts.length - 2)));
+                setError("");
+              }}
+            >
+              <T size={13} w="700" color={C.red}>删除当前映射</T>
+            </Btn>
+          </View>
+        )}
+        <Btn
+          style={{ alignSelf: "flex-start", paddingVertical: 8 }}
+          onPress={() => {
+            setDrafts(symptomDrafts(defaultSymptomMappings));
+            setActive(0);
+            setError("");
+          }}
+        >
+          <T size={13} w="700">恢复默认映射</T>
+        </Btn>
+      </View>
+      {!!error && <T size={13} color={C.red}>{error}</T>}
+      <Primary label="保存药品搜索映射" loading={saving} onPress={() => void save()} />
     </View>
   );
 }

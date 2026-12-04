@@ -4,7 +4,7 @@ import { ArrowLeft, Check, Hourglass, Minus, Plus, ShoppingBasket, X } from "luc
 import { ItemVisual } from "./Art";
 import { KeyboardAwareScrollView, KeyboardLift, useKeyboardInputFocus } from "./KeyboardAvoid";
 import { daysLeft, expText, getItemTags, Item } from "./model";
-import { matchesItemQuery } from "./search";
+import { expandQueryTerms, matchesItemQuery, type SymptomMapping } from "./search";
 import { PurchaseReceipt, type ReceiptRow } from "./PurchaseReceipt";
 import { preparePurchaseShare } from "./purchaseShare";
 import { between, box, Btn, C, Empty, Field, font, Primary, row, T, TagPill } from "./ui";
@@ -40,6 +40,7 @@ export function PurchaseList({
   inventory,
   expiry,
   low,
+  symptomMappings,
   step,
   onStep,
   onBack,
@@ -47,6 +48,7 @@ export function PurchaseList({
   inventory: Item[];
   expiry: Item[];
   low: Item[];
+  symptomMappings: SymptomMapping[];
   step: PurchaseStep;
   onStep: (next: PurchaseStep) => void;
   onBack: () => void;
@@ -77,10 +79,11 @@ export function PurchaseList({
   const pickerTags = selectedTag !== "全部" && !sortedPickerTags.includes(selectedTag)
     ? [selectedTag, ...sortedPickerTags]
     : sortedPickerTags;
+  const termGroups = expandQueryTerms(query, symptomMappings);
   const available = step === "picker" ? unadded.filter((item) => {
     const tags = getItemTags(item);
     if (selectedTag !== "全部" && !tags.includes(selectedTag)) return false;
-    return matchesItemQuery(item, query).matched;
+    return matchesItemQuery(item, termGroups).matched;
   }) : [];
 
   const onImage = useCallback((data: string) => {

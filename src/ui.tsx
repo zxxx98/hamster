@@ -201,6 +201,7 @@ export function Field({
   password = false,
   numeric = false,
   flex = false,
+  multiline = false,
   onSubmit,
 }: {
   label: string;
@@ -210,6 +211,7 @@ export function Field({
   password?: boolean;
   numeric?: boolean;
   flex?: boolean;
+  multiline?: boolean;
   onSubmit?: () => void;
 }) {
   const inputRef = useRef<TextInput>(null);
@@ -228,6 +230,8 @@ export function Field({
         secureTextEntry={password}
         keyboardType={numeric ? "number-pad" : "default"}
         autoCapitalize="none"
+        multiline={multiline}
+        textAlignVertical={multiline ? "top" : undefined}
         returnKeyType={onSubmit ? "done" : undefined}
         onSubmitEditing={onSubmit}
         value={value}
@@ -241,7 +245,7 @@ export function Field({
           paddingHorizontal: 12,
           paddingVertical: 12,
           fontSize: 15,
-          minHeight: 44,
+          minHeight: multiline ? 84 : 44,
           minWidth: 0,
           width: "100%",
         }}

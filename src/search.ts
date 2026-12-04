@@ -1,6 +1,6 @@
 import { Item, getItemNote, getItemTags } from "./model";
 
-export const quickSymptoms = [
+const defaultQuickSymptoms = [
   "发烧",
   "感冒",
   "咳嗽",
@@ -38,27 +38,87 @@ const symptomGroups: string[][] = [
   ["补维", "维生素", "免疫力", "营养补充"],
 ];
 
-export function expandQueryTerms(rawQuery: string): string[][] {
-  const tokens = rawQuery
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  return tokens.map((tok) => {
+export type SymptomMapping = {
+  terms: string[];
+  shortcut: boolean;
+};
+
+export const defaultSymptomMappings: SymptomMapping[] = [
+  ...defaultQuickSymptoms.map((name) => ({
+    terms: symptomGroups.find(([first]) => first === name)!,
+    shortcut: true,
+  })),
+  ...symptomGroups
+    .filter(([name]) => !defaultQuickSymptoms.includes(name))
+    .map((terms) => ({ terms, shortcut: false })),
+];
+
+export function normalizeSymptomTerms(terms: readonly unknown[]): string[] {
+  const unique = new Map<string, string>();
+  for (const term of terms) {
+    if (typeof term !== "string") continue;
+    const clean = term.trim().replace(/\s+/g, " ");
+    const key = clean.toLowerCase();
+    if (key && !unique.has(key)) unique.set(key, clean);
+  }
+  return [...unique.values()];
+}
+
+export function parseSymptomMappings(raw: string | null): SymptomMapping[] {
+  if (raw === null) return defaultSymptomMappings;
+  try {
+    const stored: unknown = JSON.parse(raw);
+    if (!Array.isArray(stored)) return defaultSymptomMappings;
+    const mappings: SymptomMapping[] = [];
+    for (const entry of stored) {
+      if (!entry || !Array.isArray(entry.terms)) return defaultSymptomMappings;
+      const terms = normalizeSymptomTerms(entry.terms);
+      if (terms.length < 2) return defaultSymptomMappings;
+      mappings.push({ terms, shortcut: entry.shortcut === true });
+    }
+    return mappings;
+  } catch {
+    return defaultSymptomMappings;
+  }
+}
+
+export function expandQueryTerms(
+  rawQuery: string,
+  mappings: readonly SymptomMapping[] = defaultSymptomMappings,
+): string[][] {
+  const tokens = normalizeSearchText(rawQuery).split(" ").filter(Boolean);
+  if (!tokens.length) return [];
+  const groups = mappings.map(({ terms }) => terms.map(normalizeSearchText));
+  const phrases = new Set(groups.flat().filter((term) => term.includes(" ")));
+  const phraseLengths = [...new Set([...phrases].map((phrase) => phrase.split(" ").length))]
+    .sort((a, b) => b - a);
+
+  const queryTerms: string[] = [];
+  for (let start = 0; start < tokens.length;) {
+    const length = phraseLengths.find((size) =>
+      size <= tokens.length - start && phrases.has(tokens.slice(start, start + size).join(" ")),
+    ) ?? 1;
+    queryTerms.push(tokens.slice(start, start + length).join(" "));
+    start += length;
+  }
+  return queryTerms.map((tok) => {
     const alts = new Set<string>([tok]);
-    if (tok.length >= 2) {
-      for (const group of symptomGroups) {
-        if (
-          group.some(
-            (w) => w === tok || w.includes(tok) || (w.length >= 2 && tok.includes(w)),
-          )
-        ) {
-          for (const w of group) alts.add(w);
-        }
+    const allowPartial = tok.length >= 2 && !phrases.has(tok);
+    for (const group of groups) {
+      const inGroup = group.some((word) =>
+        word === tok ||
+        (allowPartial && (word.includes(tok) || (word.length >= 2 && tok.includes(word)))),
+      );
+      if (inGroup) {
+        for (const word of group) alts.add(word);
       }
     }
     return [...alts];
   });
+}
+
+function normalizeSearchText(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 export function matchesItemQuery(
@@ -66,9 +126,8 @@ export function matchesItemQuery(
     Item,
     "name" | "room" | "place" | "zoneName" | "pendingLocation" | "barcode" | "tags" | "note"
   >,
-  rawQuery: string,
+  termGroups: readonly string[][],
 ): { matched: boolean; noteHit: boolean } {
-  const termGroups = expandQueryTerms(rawQuery);
   if (!termGroups.length) return { matched: true, noteHit: false };
   const primary = [
     item.name,
@@ -80,8 +139,8 @@ export function matchesItemQuery(
     item.pendingLocation?.zoneName || "",
     item.barcode,
     ...getItemTags(item),
-  ].map((s) => s.toLowerCase());
-  const note = getItemNote(item).toLowerCase();
+  ].map(normalizeSearchText);
+  const note = normalizeSearchText(getItemNote(item));
   let noteHit = false;
   for (const alts of termGroups) {
     const inPrimary = alts.some((alt) =>
@@ -96,21 +155,22 @@ export function matchesItemQuery(
   return { matched: true, noteHit };
 }
 
-export function noteSnippet(note: string, rawQuery: string): string {
+export function noteSnippet(note: string, termGroups: readonly string[][]): string {
   const flat = note
     .replace(/\r\n?/g, "\n")
     .split(/\n+/)
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/\s+/g, " "))
     .filter(Boolean)
     .join(" · ");
   if (!flat) return "";
   const lower = flat.toLowerCase();
-  const alts = expandQueryTerms(rawQuery).flat();
   let earliest = Infinity;
-  for (const alt of alts) {
-    const idx = lower.indexOf(alt);
-    if (idx !== -1 && idx < earliest) {
-      earliest = idx;
+  for (const group of termGroups) {
+    for (const alt of group) {
+      const idx = lower.indexOf(alt);
+      if (idx !== -1 && idx < earliest) {
+        earliest = idx;
+      }
     }
   }
   if (earliest !== Infinity && earliest > 16) {

@@ -99,6 +99,8 @@ import {
   AIConfig,
   SpaceConfig,
   TagConfig,
+  SymptomMappingConfig,
+  type SettingsPanel,
   ServiceConfig,
   BarcodeConfig,
   UpdateModal,
@@ -129,6 +131,8 @@ import {
   deleteUnitLayout,
   swapZoneItems,
   moveGroupItems,
+  getMeta,
+  setMeta,
 } from "./db";
 import { getRemoteBackupStatus, requestRemoteBackup } from "./remoteBackup";
 import {
@@ -137,7 +141,14 @@ import {
 } from "./remoteBackupConfig";
 import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
 import { identify, recognizeUnitLayout, suggestItemNote } from "./sync";
-import { matchesItemQuery, noteSnippet, quickSymptoms } from "./search";
+import {
+  defaultSymptomMappings,
+  expandQueryTerms,
+  matchesItemQuery,
+  noteSnippet,
+  parseSymptomMappings,
+  type SymptomMapping,
+} from "./search";
 import { findBarcodeStock, lookupBarcode } from "./barcode";
 import {
   ReleaseInfo,
@@ -156,13 +167,8 @@ type Modal =
   | "edit"
   | "detail"
   | "configAI"
-  | "days"
-  | "spaces"
-  | "tags"
-  | "services"
+  | SettingsPanel
   | "barcode"
-  | "backup"
-  | "update"
   | null;
 const titleMap = {
   home: "总览",
@@ -181,6 +187,7 @@ const labels = {
   days: "到期提醒时间",
   spaces: "空间与单元",
   tags: "标签管理",
+  symptomMappings: "药品搜索映射",
   services: "云端与识别服务",
   barcode: "商品条码库",
   backup: "导入与导出数据",
@@ -188,6 +195,9 @@ const labels = {
 };
 const roomIcons = [Milk, Bath, Sofa, BedDouble, Archive, DoorOpen];
 const mainTabs: MainTab[] = ["home", "items", "spaces", "settings"];
+const symptomMappingsKey = "symptom_mappings";
+type ItemLocationFilter = { room: string | null; unit: string | null };
+const allItemLocations: ItemLocationFilter = { room: null, unit: null };
 const tabScrollStyle = { flex: 1 } as const;
 const tabScrollContent = {
   paddingHorizontal: 20,
@@ -198,11 +208,15 @@ const ItemsTab = memo(function ItemsTab({
   items,
   days,
   allRooms,
+  units,
   availableTags,
   room,
+  unit,
   tag,
   query,
+  symptomMappings,
   onRoom,
+  onUnit,
   onTag,
   onQuery,
   onItem,
@@ -212,35 +226,47 @@ const ItemsTab = memo(function ItemsTab({
   items: Item[];
   days: number;
   allRooms: string[];
+  units: string[];
   availableTags: string[];
-  room: string;
+  room: string | null;
+  unit: string | null;
   tag: string;
   query: string;
-  onRoom: (r: string) => void;
+  symptomMappings: SymptomMapping[];
+  onRoom: (room: string | null) => void;
+  onUnit: (unit: string | null) => void;
   onTag: (t: string) => void;
   onQuery: (q: string) => void;
   onItem: (i: Item) => void;
   searchInputRef: RefObject<TextInput | null>;
   scrollRef: RefObject<ScrollView | null>;
 }) {
+  const termGroups = useMemo(
+    () => expandQueryTerms(query, symptomMappings),
+    [query, symptomMappings],
+  );
+  const quickSymptoms = useMemo(
+    () => symptomMappings.filter(({ shortcut }) => shortcut).map(({ terms }) => terms[0]),
+    [symptomMappings],
+  );
   const { filtered, noteHints } = useMemo(() => {
     const list: Item[] = [];
     const hints: Record<string, string> = {};
-    const hasQuery = Boolean(query.trim());
     for (const i of items) {
-      if (room !== "全部" && (i.room !== room || i.pendingLocation)) continue;
+      if (room !== null && (i.room !== room || i.pendingLocation)) continue;
+      if (unit !== null && i.place.trim() !== unit) continue;
       const tags = getItemTags(i);
       if (tag !== "全部" && !tags.includes(tag)) continue;
-      const { matched, noteHit } = matchesItemQuery(i, query);
+      const { matched, noteHit } = matchesItemQuery(i, termGroups);
       if (!matched) continue;
       list.push(i);
-      if (hasQuery && noteHit) {
+      if (noteHit) {
         const note = getItemNote(i);
-        if (note) hints[i.id] = noteSnippet(note, query);
+        if (note) hints[i.id] = noteSnippet(note, termGroups);
       }
     }
     return { filtered: list, noteHints: hints };
-  }, [items, room, tag, query]);
+  }, [items, room, unit, tag, termGroups]);
 
   const filterTags = useMemo(
     () =>
@@ -305,7 +331,8 @@ const ItemsTab = memo(function ItemsTab({
         </View>
         <View style={{ gap: 10 }}>
           <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
-            {["全部", ...allRooms].map((r) => (
+            <Chip title="全部空间" active={room === null} onPress={() => onRoom(null)} />
+            {allRooms.map((r) => (
               <Chip
                 key={r}
                 title={r}
@@ -314,6 +341,19 @@ const ItemsTab = memo(function ItemsTab({
               />
             ))}
           </View>
+          {room !== null && units.length > 0 && (
+            <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
+              <Chip title="全部单元" active={unit === null} onPress={() => onUnit(null)} />
+              {units.map((name) => (
+                <Chip
+                  key={name}
+                  title={name || "未指定单元"}
+                  active={unit === name}
+                  onPress={() => onUnit(name)}
+                />
+              ))}
+            </View>
+          )}
           {filterTags.length > 0 && (
             <ScrollView
               horizontal
@@ -344,7 +384,7 @@ const ItemsTab = memo(function ItemsTab({
               ))}
             </ScrollView>
           )}
-          {tag === "药品" && (
+          {tag === "药品" && quickSymptoms.length > 0 && (
             <ScrollView
               horizontal
               nestedScrollEnabled
@@ -625,6 +665,9 @@ export default function App({
     [presetTags, setPresetTags] = useState<PresetTagRecord[]>([]),
     [unitLayouts, setUnitLayouts] = useState<UnitLayoutRecord[]>([]),
     [s, setS] = useState<Settings>(defaults),
+    [symptomMappings, setSymptomMappings] = useState(defaultSymptomMappings),
+    [symptomMappingSession, setSymptomMappingSession] = useState(0),
+    [savingMappingSession, setSavingMappingSession] = useState<number | null>(null),
     [remoteBackup, setRemoteBackup] = useState(defaultRemoteBackupConfig),
     [ready, setReady] = useState(false),
     [initError, setInitError] = useState(""),
@@ -660,7 +703,7 @@ export default function App({
       zoneName: string;
     } | null>(null),
     [query, setQuery] = useState(""),
-    [room, setRoom] = useState("全部"),
+    [locationFilter, setLocationFilter] = useState(allItemLocations),
     [tag, setTag] = useState("全部"),
     [spaceMode, setSpaceMode] = useState<"rooms" | "tags">("rooms"),
     [alertType, setAlert] = useState("all"),
@@ -689,6 +732,7 @@ export default function App({
     searchFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null),
     autoCheckRanRef = useRef(false),
+    symptomMappingSessionRef = useRef(0),
     writes = useRef(Promise.resolve()),
     notifs = useRef(Promise.resolve()),
     aiSession = useRef(0),
@@ -775,10 +819,11 @@ export default function App({
     let live = true;
     async function load() {
       try {
-        const [dbData, settings, backupConfig] = await Promise.all([
+        const [dbData, settings, backupConfig, storedSymptomMappings] = await Promise.all([
           loadAllData(),
           readSettings(),
           readRemoteBackupConfig().catch(() => defaultRemoteBackupConfig),
+          getMeta(symptomMappingsKey),
         ]);
         if (live) {
           setItems(dbData.items);
@@ -786,6 +831,7 @@ export default function App({
           setPresetTags(dbData.presetTags);
           setUnitLayouts(dbData.unitLayouts);
           setRemoteBackup(backupConfig);
+          setSymptomMappings(parseSymptomMappings(storedSymptomMappings));
           if (settings) {
             try {
               setS(sanitizeSettings(JSON.parse(settings)));
@@ -1017,7 +1063,7 @@ export default function App({
         }
       }
       if (t === "items" && !opts?.keepFilter) {
-        setRoom("全部");
+        setLocationFilter(allItemLocations);
         setTag("全部");
         setQuery("");
         scrollTop("items", false);
@@ -1223,16 +1269,38 @@ export default function App({
     [spacePlaces],
   );
   const defaultRoom = configuredRooms[0] || "厨房";
-  const allRooms = useMemo(
-    () => [
-      ...new Set([
-        ...configuredRooms,
-        ...liveLayouts.map((l) => l.room),
-        ...placedItems.map((i) => i.room),
-      ]),
-    ],
-    [configuredRooms, liveLayouts, placedItems],
-  );
+  const unitsByRoom = useMemo(() => {
+    const units = new Map(
+      Object.entries(spacePlaces).map(([room, places]) => [room, new Set(places)]),
+    );
+    function addUnit(room: string, unit: string) {
+      const existing = units.get(room);
+      if (existing) existing.add(unit);
+      else units.set(room, new Set([unit]));
+    }
+    for (const layout of liveLayouts) addUnit(layout.room, layout.name);
+    for (const item of placedItems) addUnit(item.room, item.place.trim());
+    return units;
+  }, [spacePlaces, liveLayouts, placedItems]);
+  const allRooms = useMemo(() => [...unitsByRoom.keys()], [unitsByRoom]);
+  const filterRoom = locationFilter.room;
+  const filterUnit = locationFilter.unit;
+  const filterUnits = useMemo(() => {
+    const available = filterRoom === null ? undefined : unitsByRoom.get(filterRoom);
+    if (!available) return [];
+    const units = [...available].filter(Boolean);
+    if (available.has("") || filterUnit === "") units.push("");
+    return units;
+  }, [unitsByRoom, filterRoom, filterUnit]);
+  useEffect(() => {
+    setLocationFilter((current) => {
+      if (current.room === null) return current;
+      const units = unitsByRoom.get(current.room);
+      if (!units) return allItemLocations;
+      if (current.unit && !units.has(current.unit)) return { ...current, unit: null };
+      return current;
+    });
+  }, [unitsByRoom]);
   const roomCounts = useMemo(
     () =>
       placedItems.reduce<Record<string, number>>((acc, item) => {
@@ -1458,7 +1526,7 @@ export default function App({
   );
   const openRoomItems = useCallback(
     (r: string) => {
-      setRoom(r);
+      setLocationFilter({ room: r, unit: null });
       setTag("全部");
       setQuery("");
       scrollTop("items", false);
@@ -1468,7 +1536,7 @@ export default function App({
   );
   const openTagItems = useCallback(
     (t: string) => {
-      setRoom("全部");
+      setLocationFilter(allItemLocations);
       setTag(t);
       setQuery("");
       scrollTop("items", false);
@@ -1476,6 +1544,14 @@ export default function App({
     },
     [go, scrollTop],
   );
+  const selectFilterRoom = useCallback((room: string | null) => {
+    setLocationFilter((current) =>
+      current.room === room ? current : { room, unit: null },
+    );
+  }, []);
+  const selectFilterUnit = useCallback((unit: string | null) => {
+    setLocationFilter((current) => ({ ...current, unit }));
+  }, []);
   const toggleNotify = useCallback(async () => {
     const curS = settingsRef.current;
     if (curS.notify) {
@@ -1534,13 +1610,16 @@ export default function App({
     }
   }
   const openConfig = useCallback(
-    (m: "days" | "spaces" | "tags" | "services" | "backup" | "update") => {
+    (m: SettingsPanel) => {
       if (recognizingRef.current) return;
       backAI(false);
       backScan(false);
       backServices(false);
       setReturnToCanvas(false);
       if (m === "update") setStartupUpdate(false);
+      if (m === "symptomMappings") {
+        setSymptomMappingSession(++symptomMappingSessionRef.current);
+      }
       setModal(m);
     },
     [],
@@ -1698,11 +1777,15 @@ export default function App({
             items={liveItems}
             days={s.days}
             allRooms={allRooms}
+            units={filterUnits}
             availableTags={usedTags}
-            room={room}
+            room={filterRoom}
+            unit={filterUnit}
             tag={tag}
             query={query}
-            onRoom={setRoom}
+            symptomMappings={symptomMappings}
+            onRoom={selectFilterRoom}
+            onUnit={selectFilterUnit}
             onTag={setTag}
             onQuery={setQuery}
             onItem={detail}
@@ -1744,6 +1827,7 @@ export default function App({
               count={liveItems.length}
               tagCount={allTags.length}
               taggedItemCount={taggedItemCount}
+              symptomMappingCount={symptomMappings.length}
               open={openConfig}
               availableUpdate={availableUpdate}
               toggle={toggleNotify}
@@ -1753,17 +1837,7 @@ export default function App({
         </Animated.View>
         {tab === "spaces" && spaceDrill && (() => {
           const drillRoom = spaceDrill.room;
-          const roomUnits = [
-            ...new Set([
-              ...(spacePlaces[drillRoom] || []),
-              ...liveLayouts
-                .filter((l) => l.room === drillRoom)
-                .map((l) => l.name),
-              ...placedItems
-                .filter((i) => i.room === drillRoom && i.place.trim())
-                .map((i) => i.place.trim()),
-            ]),
-          ];
+          const roomUnits = Array.from(unitsByRoom.get(drillRoom) ?? []).filter(Boolean);
           return (
             <View
               style={{
@@ -1857,6 +1931,11 @@ export default function App({
                         setItems(res.items);
                         setSpaces(res.spaces);
                         setUnitLayouts(res.unitLayouts);
+                        setLocationFilter((current) =>
+                          current.room === drillRoom && current.unit === oldName
+                            ? { ...current, unit: nextName }
+                            : current,
+                        );
                         setSpaceDrill((cur) =>
                           cur && cur.room === drillRoom && cur.unit === oldName
                             ? { ...cur, unit: nextName }
@@ -2071,6 +2150,7 @@ export default function App({
           inventory={liveItems}
           expiry={expiry}
           low={low}
+          symptomMappings={symptomMappings}
           step={purchaseStep}
           onStep={setPurchaseStep}
           onBack={backPurchase}
@@ -2209,7 +2289,7 @@ export default function App({
               </View>
             </View>
             <KeyboardAwareScrollView
-              key={shownModal}
+              key={shownModal === "symptomMappings" ? symptomMappingSession : shownModal}
               keyboardInset={modalKbInset}
               extraScrollSpace={28}
               keyboardShouldPersistTaps="handled"
@@ -2440,15 +2520,19 @@ export default function App({
                     setItems(res.items);
                     setSpaces(res.spaces);
                     setUnitLayouts(res.unitLayouts);
-                    if (renames.length) {
-                      setRoom((currentRoom) =>
-                        currentRoom === "全部"
-                          ? currentRoom
-                          : renames.reduce(
-                              (name, [from, to]) => (name === from ? to : name),
-                              currentRoom,
-                            ),
-                      );
+                    if (renames.length || unitRenames.length) {
+                      setLocationFilter((current) => {
+                        if (current.room === null) return current;
+                        const room = renames.reduce(
+                          (name, [from, to]) => (name === from ? to : name),
+                          current.room,
+                        );
+                        const unit = unitRenames.reduce(
+                          (name, op) => (op.room === room && name === op.from ? op.to : name),
+                          current.unit,
+                        );
+                        return { room, unit };
+                      });
                     }
                     if (modalRef.current !== "spaces") return;
                     if (layoutTarget) {
@@ -2491,6 +2575,34 @@ export default function App({
                   }}
                 />
               )}
+              {shownModal === "symptomMappings" &&
+                (savingMappingSession !== null && savingMappingSession !== symptomMappingSession ? (
+                  <T style={ss.hint}>正在保存药品搜索映射…</T>
+                ) : (
+                  <SymptomMappingConfig
+                    mappings={symptomMappings}
+                    onSave={async (next) => {
+                      const isCurrentSession = () =>
+                        modalRef.current === "symptomMappings" &&
+                        symptomMappingSessionRef.current === symptomMappingSession;
+                      Keyboard.dismiss();
+                      setSavingMappingSession(symptomMappingSession);
+                      try {
+                        await runSerialized(() =>
+                          setMeta(symptomMappingsKey, JSON.stringify(next)),
+                        );
+                        setSymptomMappings(next);
+                        if (isCurrentSession()) close();
+                        message("药品搜索映射已保存");
+                      } catch (error) {
+                        if (!isCurrentSession()) message("药品搜索映射保存失败，请重试");
+                        throw error;
+                      } finally {
+                        setSavingMappingSession(null);
+                      }
+                    }}
+                  />
+                ))}
               {shownModal === "barcode" && (
                 <BarcodeConfig
                   s={s}
@@ -2558,7 +2670,7 @@ export default function App({
                     setUnitLayouts(res.unitLayouts);
                     setSpaceDrill(null);
                     setCanvasTarget(null);
-                    setRoom("全部");
+                    setLocationFilter(allItemLocations);
                     setTag("全部");
                     setQuery("");
                     select("");
