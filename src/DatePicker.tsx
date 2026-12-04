@@ -6,6 +6,8 @@ import { between, box, Btn, C, Circle, row, T } from "./ui";
 
 const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
 const cellWidth = `${100 / 7}%` as const;
+const dateCell = { width: cellWidth, minHeight: 40 };
+const calendarRows = 6;
 
 export default function DatePicker({
   value,
@@ -28,7 +30,6 @@ export default function DatePicker({
   const lastDay = new Date(month);
   lastDay.setUTCMonth(monthIndex + 1, 0);
   const dayCount = lastDay.getUTCDate();
-  const cellCount = Math.ceil((firstColumn + dayCount) / 7) * 7;
 
   function changeMonth(offset: number) {
     const next = new Date(month);
@@ -87,10 +88,10 @@ export default function DatePicker({
                 {day}
               </T>
             ))}
-            {Array.from({ length: cellCount }, (_, index) => {
+            {Array.from({ length: calendarRows * weekdays.length }, (_, index) => {
               const day = index - firstColumn + 1;
               if (day < 1 || day > dayCount) {
-                return <View key={index} style={{ width: cellWidth }} />;
+                return <View key={index} style={dateCell} />;
               }
               const date = datePrefix + String(day).padStart(2, "0");
               const selected = date === value;
@@ -102,8 +103,7 @@ export default function DatePicker({
                   accessibilityLabel={date + (isToday ? "，今天" : "") + (selected ? "，已选" : "")}
                   onPress={() => onSelect(date)}
                   style={({ pressed }) => ({
-                    width: cellWidth,
-                    minHeight: 40,
+                    ...dateCell,
                     alignItems: "center",
                     justifyContent: "center",
                     borderRadius: 9,
