@@ -1,14 +1,16 @@
 import { isRunningInExpoGo, registerRootComponent } from "expo";
 import * as SplashScreen from "expo-splash-screen";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { StatusBar } from "react-native";
+import { Platform, StatusBar } from "react-native";
 import React from "react";
 import App from "./src/App";
 import { C } from "./src/ui";
 
 void SplashScreen.preventAutoHideAsync().catch(console.warn);
 if (!isRunningInExpoGo()) {
-  SplashScreen.setOptions({ fade: true, duration: 120 });
+  const fade = Platform.OS !== "android";
+  // On Android this Expo SDK uses the duration even when fade is false.
+  SplashScreen.setOptions({ fade, duration: fade ? 120 : 0 });
 }
 
 let splashHideScheduled = false;
