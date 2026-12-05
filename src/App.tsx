@@ -140,7 +140,13 @@ import {
   readRemoteBackupConfig,
 } from "./remoteBackupConfig";
 import { KeyboardLift, KeyboardAwareScrollView } from "./KeyboardAvoid";
-import { identify, recognizeUnitLayout, suggestItemNote } from "./sync";
+import {
+  identify,
+  recognizeUnitLayout,
+  suggestItemNote,
+  suggestItemPlacement,
+} from "./sync";
+import { PlacementSuggestion, buildPlacementCatalog } from "./placement";
 import {
   defaultSymptomMappings,
   expandQueryTerms,
@@ -678,6 +684,10 @@ export default function App({
     [purchaseStep, setPurchaseStep] = useState<PurchaseStep | null>(null),
     [modal, setModal] = useState<Modal>(null),
     [draft, setDraft] = useState<Item>(() => newItem()),
+    [draftPlacement, setDraftPlacement] = useState<{
+      suggestions: PlacementSuggestion[];
+      fallbackRoom?: string;
+    } | null>(null),
     [savingPlacementId, setSavingPlacementId] = useState(""),
     [selected, select] = useState(""),
     [spaceDrill, setSpaceDrill] = useState<{
@@ -1006,6 +1016,7 @@ export default function App({
     setReturnToCanvas(false);
     setModalKbInset(0);
     setModal(null);
+    setDraftPlacement(null);
     setEntryPreset(null);
     aiError("");
   }, []);
@@ -1283,6 +1294,12 @@ export default function App({
     return units;
   }, [spacePlaces, liveLayouts, placedItems]);
   const allRooms = useMemo(() => [...unitsByRoom.keys()], [unitsByRoom]);
+  const placementCatalog = useMemo(
+    () => buildPlacementCatalog(unitsByRoom, liveLayouts, placedItems),
+    [unitsByRoom, liveLayouts, placedItems],
+  );
+  const recognitionPlacementCatalog =
+    !entryPreset && placementCatalog.entries.length ? placementCatalog : undefined;
   const filterRoom = locationFilter.room;
   const filterUnit = locationFilter.unit;
   const filterUnits = useMemo(() => {
@@ -1368,6 +1385,7 @@ export default function App({
   const editItem = useCallback((item: Item) => {
     if (recognizingRef.current) return;
     const origin = item.pendingLocation;
+    setDraftPlacement(null);
     setDraft(
       origin
         ? { ...item, room: origin.room, place: origin.place, zoneId: "", zoneName: "" }
@@ -1379,6 +1397,7 @@ export default function App({
     if (recognizingRef.current) return;
     const preset = entryPresetRef.current;
     if (type === "edit") {
+      setDraftPlacement(null);
       setDraft(
         preset ? newItem(preset.room, preset) : newItem(defaultRoom),
       );
@@ -1419,6 +1438,7 @@ export default function App({
       ? newItem(preset.room, preset)
       : newItem(defaultRoom);
     if (elsewhere) {
+      setDraftPlacement(null);
       setDraft({
         ...baseDraft,
         barcode: code,
@@ -1436,6 +1456,7 @@ export default function App({
     const isProductCode =
       /^\d{8,14}$/.test(code) || /^[A-Za-z0-9\-]{6,32}$/.test(code);
     if (!isProductCode) {
+      setDraftPlacement(null);
       setDraft({ ...baseDraft, barcode: code });
       setModal("edit");
       message("已识别二维码，请补充物品信息");
@@ -1453,6 +1474,7 @@ export default function App({
       );
       if (token !== scanSession.current) return;
       if (product) {
+        setDraftPlacement(null);
         setDraft({
           ...baseDraft,
           barcode: code,
@@ -1464,6 +1486,7 @@ export default function App({
         setModal("edit");
         message(`已从${product.source}匹配商品，请补充保质期`);
       } else {
+        setDraftPlacement(null);
         setDraft({ ...baseDraft, barcode: code });
         setModal("edit");
         message(
@@ -1587,21 +1610,46 @@ export default function App({
     setRecognizing(true);
     aiError("");
     try {
-      const o = await identify(photo, s, allTags);
-      const preset = entryPresetRef.current;
+      const preset = entryPreset;
+      const o = await identify(photo, s, allTags, {
+        placementCatalog: recognitionPlacementCatalog,
+      });
       const baseDraft = preset
         ? newItem(preset.room, preset)
         : newItem(defaultRoom);
+      const topExisting = !preset
+        ? o.placements.find((p) => !p.isNewPlace)
+        : undefined;
       setDraft({
         ...baseDraft,
+        ...(topExisting
+          ? {
+              room: topExisting.room,
+              place: topExisting.place,
+              zoneId: topExisting.place ? topExisting.zoneId : "",
+              zoneName: topExisting.place ? topExisting.zoneName : "",
+            }
+          : {}),
         name: o.name,
         unit: o.unit,
         expiry: validDate(o.expiry) ? o.expiry : "",
         tags: o.tags,
         note: o.note,
       });
+      setDraftPlacement(
+        o.placements.length
+          ? {
+              suggestions: o.placements,
+              fallbackRoom: topExisting ? defaultRoom : undefined,
+            }
+          : null,
+      );
       setModal("edit");
-      message("识别完成，请核对后保存");
+      message(
+        topExisting
+          ? "识别完成，已按推荐填入位置，请核对后保存"
+          : "识别完成，请核对后保存",
+      );
     } catch (e) {
       aiError(e instanceof Error ? e.message : "识别失败，请检查服务连接");
     } finally {
@@ -2308,11 +2356,23 @@ export default function App({
                   spacePlaces={spacePlaces}
                   unitLayouts={liveLayouts}
                   availableTags={allTags}
+                  placedItems={placedItems}
+                  placementCatalog={placementCatalog}
+                  initialPlacementSuggestions={draftPlacement?.suggestions}
+                  initialPlacementFallbackRoom={draftPlacement?.fallbackRoom}
                   saving={savingPlacementId === draft.id}
                   onSuggestNote={
                     aiConfigured
                       ? (name, isMed, signal) =>
                           suggestItemNote(name, s, { isMedicine: isMed, signal })
+                      : undefined
+                  }
+                  onSuggestPlacement={
+                    aiConfigured
+                      ? (input, signal) =>
+                          suggestItemPlacement(input, placementCatalog, s, {
+                            signal,
+                          })
                       : undefined
                   }
                   onEditUnitLayout={(
@@ -2384,7 +2444,7 @@ export default function App({
                 <View style={{ gap: 14 }}>
                   {!aiConfigured && (
                     <T style={ss.hint}>
-                      拍下包装正面，识别名称、单位、标签、适应症备注和可见的到期日。保存前可以逐项修改。
+                      拍下包装正面，识别名称、单位、标签、适应症备注和可见的到期日。
                     </T>
                   )}
                   {photo && (
@@ -2428,12 +2488,25 @@ export default function App({
                   </View>
                   {!!aiErr && <T color={C.red}>{aiErr}</T>}
                   {aiConfigured ? (
-                    <Primary
-                      label={recognizing ? "正在识别…" : "发送照片并识别"}
-                      disabled={!photo}
-                      loading={recognizing}
-                      onPress={recognize}
-                    />
+                    <>
+                      <T style={ss.hint}>
+                        {recognitionPlacementCatalog
+                          ? "照片、已有标签和家庭收纳目录（空间、单元、区域及其常用标签）会发给你配置的 AI 服务。"
+                          : "照片和已有标签会发给你配置的 AI 服务。"}
+                      </T>
+                      <Primary
+                        label={
+                          recognizing
+                            ? "正在识别…"
+                            : recognitionPlacementCatalog
+                              ? "识别并推荐位置"
+                              : "发送照片并识别"
+                        }
+                        disabled={!photo}
+                        loading={recognizing}
+                        onPress={recognize}
+                      />
+                    </>
                   ) : (
                     <Primary
                       label="配置 AI 识别服务"

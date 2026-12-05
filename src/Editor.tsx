@@ -18,6 +18,7 @@ import {
   Package,
   Barcode,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -69,6 +70,12 @@ import {
   resolveUnitZones,
 } from "./unitLayout";
 import { UnitDiagram } from "./UnitDiagram";
+import {
+  PlacementCatalog,
+  PlacementSuggestion,
+  recommendLocalPlacements,
+  refreshPlacementSuggestion,
+} from "./placement";
 import { ItemArt, ItemVisual, OnlineIcon } from "./Art";
 import {
   iconCategories,
@@ -538,13 +545,153 @@ function ItemAppearance({
   );
 }
 
+const emptyPlacementCatalog: PlacementCatalog = {
+  entries: [],
+  byRef: new Map(),
+  rooms: [],
+  unitsByRoom: new Map(),
+  zonesByUnitKey: new Map(),
+};
+
+const noPlacementSuggestions: PlacementSuggestion[] = [];
+
+function PlacementSuggestionList({
+  suggestions,
+  currentRoom,
+  currentPlace,
+  currentZoneId,
+  onSelect,
+}: {
+  suggestions: PlacementSuggestion[];
+  currentRoom: string;
+  currentPlace: string;
+  currentZoneId: string;
+  onSelect: (suggestion: PlacementSuggestion) => void;
+}) {
+  if (!suggestions.length) return null;
+  const cleanRoom = currentRoom.trim();
+  const cleanPlace = currentPlace.trim();
+  const cleanZoneId = currentZoneId.trim();
+
+  return (
+    <View style={{ gap: 7 }}>
+      <T size={12} color={C.muted} w="600">
+        推荐存放位置（点击填入）
+      </T>
+      <View style={{ gap: 6 }}>
+        {suggestions.map((s) => {
+          const locText = formatItemLocation(s);
+          const selected =
+            cleanRoom === s.room &&
+            cleanPlace === s.place &&
+            cleanZoneId === (s.zoneId || "");
+          const badgeText =
+            s.source === "ai" ? "AI" : s.fromHistory ? "常用" : "匹配";
+          return (
+            <Btn
+              key={`${s.room}\u0000${s.place}\u0000${s.zoneId}`}
+              label={"选择推荐位置 " + locText}
+              onPress={() => onSelect(s)}
+              style={{
+                borderRadius: 11,
+                borderWidth: 1.2,
+                borderColor: selected ? C.ink : "#d1d3c7",
+                backgroundColor: selected ? C.ink : C.paper,
+                minHeight: 44,
+                paddingHorizontal: 11,
+                paddingVertical: 8,
+                ...between,
+                gap: 8,
+              }}
+            >
+              <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                <View style={[row, { gap: 6, flexWrap: "wrap" }]}>
+                  <T
+                    size={13}
+                    w="700"
+                    color={selected ? "#fff" : C.ink}
+                    style={{ flexShrink: 1 }}
+                  >
+                    {locText}
+                  </T>
+                  <View
+                    style={{
+                      borderRadius: 6,
+                      paddingHorizontal: 5,
+                      paddingVertical: 2,
+                      backgroundColor: selected
+                        ? "rgba(255,255,255,0.18)"
+                        : s.source === "ai"
+                          ? C.green
+                          : C.tagBg,
+                    }}
+                  >
+                    <T
+                      size={10}
+                      w="700"
+                      color={
+                        selected
+                          ? "#fff"
+                          : s.source === "ai"
+                            ? C.ink
+                            : C.tagText
+                      }
+                    >
+                      {badgeText}
+                    </T>
+                  </View>
+                  {s.isNewPlace && (
+                    <View
+                      style={{
+                        borderRadius: 6,
+                        paddingHorizontal: 5,
+                        paddingVertical: 2,
+                        backgroundColor: selected
+                          ? "rgba(255,255,255,0.18)"
+                          : "#f6eac0",
+                      }}
+                    >
+                      <T size={10} w="700" color={selected ? "#fff" : C.ink}>
+                        新建
+                      </T>
+                    </View>
+                  )}
+                </View>
+                {!!s.reason && (
+                  <T
+                    size={11}
+                    color={selected ? "#d8dad1" : C.muted}
+                    lines={1}
+                  >
+                    {s.reason}
+                  </T>
+                )}
+              </View>
+              {selected && (
+                <View style={{ flexShrink: 0 }}>
+                  <Check size={14} color="#fff" />
+                </View>
+              )}
+            </Btn>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 export function Editor({
   item,
   availableRooms,
   spacePlaces,
   unitLayouts,
   availableTags,
+  placedItems = [],
+  placementCatalog,
+  initialPlacementSuggestions = noPlacementSuggestions,
+  initialPlacementFallbackRoom,
   onSuggestNote,
+  onSuggestPlacement,
   onEditUnitLayout,
   onSave,
   saving = false,
@@ -554,11 +701,26 @@ export function Editor({
   spacePlaces: Record<string, string[]>;
   unitLayouts: UnitLayoutRecord[];
   availableTags: string[];
+  placedItems?: readonly Item[];
+  placementCatalog?: PlacementCatalog;
+  initialPlacementSuggestions?: PlacementSuggestion[];
+  initialPlacementFallbackRoom?: string;
   onSuggestNote?: (
     name: string,
     isMed: boolean,
     signal: AbortSignal,
   ) => Promise<{ note: string; isMedicine: boolean }>;
+  onSuggestPlacement?: (
+    input: {
+      name: string;
+      tags: string[];
+      note: string;
+      expiry: string;
+      pendingLocation?: Item["pendingLocation"];
+      localHints: PlacementSuggestion[];
+    },
+    signal: AbortSignal,
+  ) => Promise<PlacementSuggestion[]>;
   onEditUnitLayout?: (
     room: string,
     unitName: string,
@@ -583,7 +745,18 @@ export function Editor({
     [amount, setAmount] = useState(String(v.quantity)),
     [minimum, setMinimum] = useState(String(v.min)),
     [error, setError] = useState<keyof typeof fieldErrors | null>(null),
-    [showLocation, setShowLocation] = useState(Boolean(item.pendingLocation)),
+    [showLocation, setShowLocation] = useState(() =>
+      Boolean(item.pendingLocation || initialPlacementSuggestions.length),
+    ),
+    [placementFallbackRoom, setPlacementFallbackRoom] = useState(
+      initialPlacementFallbackRoom,
+    ),
+    [placementRequest, setPlacementRequest] = useState<{
+      inputKey: string;
+      controller?: AbortController;
+      suggestions?: PlacementSuggestion[];
+      error?: string;
+    } | null>(null),
     [showTags, setShowTags] = useState(false),
     [newTag, setNewTag] = useState(""),
     [tagError, setTagError] = useState(""),
@@ -595,10 +768,29 @@ export function Editor({
   const noteInputRef = useRef<TextInput>(null);
   const onNoteFocus = useKeyboardInputFocus(noteInputRef);
   const suggestAbortRef = useRef<AbortController | null>(null);
+  const placementAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => suggestAbortRef.current?.abort(), []);
   const expiry = normalizeExpiryInput(v.expiry);
   const change = (k: keyof Item, val: string) => {
+    if (
+      k === "name" &&
+      val.trim() !== v.name.trim() &&
+      placementFallbackRoom !== undefined
+    ) {
+      setCustom(!availableRooms.includes(placementFallbackRoom));
+      setPlacementFallbackRoom(undefined);
+      set((prev) => ({
+        ...prev,
+        name: val,
+        room: placementFallbackRoom,
+        place: "",
+        zoneId: "",
+        zoneName: "",
+      }));
+      return;
+    }
     if (k === "room" || k === "place") {
+      setPlacementFallbackRoom(undefined);
       set((a) => ({ ...a, [k]: val, zoneId: "", zoneName: "" }));
     } else {
       set((a) => ({ ...a, [k]: val }));
@@ -617,6 +809,29 @@ export function Editor({
   const candidateTags = normalizeTags([...currentTags, ...availableTags]);
   const isMed = isMedicineItem(v);
   const currentNote = getItemNote(v);
+  const placementInputKey = JSON.stringify([
+    v.name.trim(),
+    currentTags,
+    currentNote,
+    expiry,
+    v.barcode.trim(),
+    v.pendingLocation,
+  ]);
+  const [initialPlacementInputKey] = useState(placementInputKey);
+  const currentPlacementRequest =
+    placementRequest?.inputKey === placementInputKey ? placementRequest : undefined;
+  const aiSuggestions =
+    currentPlacementRequest?.suggestions ??
+    (initialPlacementInputKey === placementInputKey
+      ? initialPlacementSuggestions
+      : noPlacementSuggestions);
+  const activePlacementController = currentPlacementRequest?.controller;
+  const suggestingPlacement = Boolean(
+    activePlacementController && !activePlacementController.signal.aborted,
+  );
+  const placementErr = currentPlacementRequest?.error;
+  useEffect(() => () => placementAbortRef.current?.abort(), [placementInputKey]);
+
   const noteTitle = isMed ? "适应症与备注" : "用途与备注";
   const noteSummary = currentNote
     ? currentNote.replace(/\s+/g, " ")
@@ -728,13 +943,16 @@ export function Editor({
     }
     setError(null);
     const cleanPlace = v.place.trim();
+    const selectedZone = cleanPlace && v.zoneId
+      ? matchedZones.find((zone) => zone.id === v.zoneId)
+      : undefined;
     onSave({
       ...v,
       name: v.name.trim(),
       room: v.room.trim(),
       place: cleanPlace,
-      zoneId: cleanPlace ? v.zoneId || "" : "",
-      zoneName: cleanPlace ? v.zoneName || "" : "",
+      zoneId: selectedZone?.id || "",
+      zoneName: selectedZone?.name ?? (cleanPlace && !v.zoneId ? v.zoneName || "" : ""),
       pendingLocation: undefined,
       unit: v.unit.trim() || "件",
       quantity: Number(amount),
@@ -796,7 +1014,7 @@ export function Editor({
   }
 
   useEffect(() => {
-    if (!v.zoneId || !matchedLayout) return;
+    if (!v.zoneId) return;
     const found = matchedZones.find((z) => z.id === v.zoneId);
     if (!found) {
       set((prev) =>
@@ -807,10 +1025,123 @@ export function Editor({
         prev.zoneId === found.id ? { ...prev, zoneName: found.name } : prev,
       );
     }
-  }, [matchedLayout, matchedZones, v.zoneId, v.zoneName]);
-  const locationSummary = cleanRoom
+  }, [matchedZones, v.zoneId, v.zoneName]);
+  const activeCatalog = placementCatalog || emptyPlacementCatalog;
+  const localSuggestions = useMemo(
+    () =>
+      recommendLocalPlacements(
+        {
+          itemId: item.id,
+          name: v.name,
+          tags: v.tags,
+          note: v.note,
+          barcode: v.barcode,
+          pendingLocation: v.pendingLocation,
+        },
+        placedItems,
+        activeCatalog,
+      ),
+    [
+      item.id,
+      v.name,
+      v.tags,
+      v.note,
+      v.barcode,
+      v.pendingLocation,
+      placedItems,
+      activeCatalog,
+    ],
+  );
+  const visibleSuggestions = useMemo(() => {
+    const out: PlacementSuggestion[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (s: PlacementSuggestion) => {
+      const key = `${s.room}\u0000${s.place}\u0000${s.zoneId}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(s);
+    };
+    for (const s of aiSuggestions) {
+      if (out.length >= 3) break;
+      const current = refreshPlacementSuggestion(s, activeCatalog);
+      if (current) pushUnique(current);
+    }
+    const localCandidates = out.length
+      ? localSuggestions.filter((s) => s.fromHistory)
+      : localSuggestions;
+    for (const s of localCandidates) {
+      if (out.length >= 3) break;
+      pushUnique(s);
+    }
+    return out;
+  }, [activeCatalog, aiSuggestions, localSuggestions]);
+
+  function applyPlacementSuggestion(suggestion: PlacementSuggestion) {
+    const s = placementCatalog
+      ? refreshPlacementSuggestion(suggestion, placementCatalog)
+      : suggestion;
+    if (!s) return;
+    setPlacementFallbackRoom(undefined);
+    setCustom(!availableRooms.includes(s.room));
+    set((prev) => ({
+      ...prev,
+      room: s.room,
+      place: s.place,
+      zoneId: s.place ? s.zoneId : "",
+      zoneName: s.place ? s.zoneName : "",
+    }));
+    if (error === "room" && s.room.trim()) {
+      setError(null);
+    }
+  }
+
+  async function handleSuggestPlacement() {
+    if (!onSuggestPlacement || suggestingPlacement) return;
+    const cleanName = v.name.trim();
+    if (!cleanName) {
+      setPlacementRequest({ inputKey: placementInputKey, error: "请先填写物品名称" });
+      return;
+    }
+    placementAbortRef.current?.abort();
+    const ac = new AbortController();
+    placementAbortRef.current = ac;
+    setPlacementRequest({
+      inputKey: placementInputKey,
+      controller: ac,
+      suggestions: aiSuggestions,
+    });
+    try {
+      const res = await onSuggestPlacement(
+        {
+          name: cleanName,
+          tags: currentTags,
+          note: currentNote,
+          expiry,
+          pendingLocation: v.pendingLocation,
+          localHints: localSuggestions.filter((x) => x.fromHistory),
+        },
+        ac.signal,
+      );
+      if (ac.signal.aborted) return;
+      setPlacementRequest({ inputKey: placementInputKey, suggestions: res });
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        setPlacementRequest({
+          inputKey: placementInputKey,
+          suggestions: aiSuggestions,
+          error: e instanceof Error ? e.message : "推荐失败，请稍后重试",
+        });
+      }
+    }
+  }
+
+  const baseLocationSummary = cleanRoom
     ? formatItemLocation(v)
     : "选择空间";
+  const locationSummary =
+    !showLocation && !cleanPlace && visibleSuggestions.length > 0
+      ? `${baseLocationSummary} · 推荐 ${formatItemLocation(visibleSuggestions[0])}`
+      : baseLocationSummary;
   const tagSummary = currentTags.length
     ? currentTags.map((t) => "#" + t).join("  ")
     : "选填，便于跨空间筛选";
@@ -846,9 +1177,51 @@ export function Editor({
         onToggle={() => setShowLocation((open) => !open)}
       >
         <View style={{ gap: 8 }}>
-          <T w="700" size={13}>
-            收纳空间
-          </T>
+          <View style={[between, { gap: 8 }]}>
+            <T w="700" size={13}>
+              收纳空间
+            </T>
+            {onSuggestPlacement && (
+              <Btn
+                label="AI 推荐位置"
+                busy={suggestingPlacement}
+                disabled={suggestingPlacement}
+                onPress={() => void handleSuggestPlacement()}
+                style={{
+                  backgroundColor: C.green,
+                  borderWidth: 1.2,
+                  borderColor: C.line,
+                  borderRadius: 14,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  ...row,
+                  gap: 4,
+                }}
+              >
+                <Sparkles size={13} color={C.ink} />
+                <T size={12} w="700">
+                  {suggestingPlacement ? "推荐中…" : "AI 推荐位置"}
+                </T>
+              </Btn>
+            )}
+          </View>
+          {onSuggestPlacement && (
+            <T size={12} color={C.muted}>
+              点击后将物品名称、标签、备注、到期日、原位置、同类历史位置和家庭收纳目录发送给你配置的 AI 服务。
+            </T>
+          )}
+          {!!placementErr && (
+            <T size={12} color={C.red}>
+              {placementErr}
+            </T>
+          )}
+          <PlacementSuggestionList
+            suggestions={visibleSuggestions}
+            currentRoom={v.room}
+            currentPlace={v.place}
+            currentZoneId={v.zoneId || ""}
+            onSelect={applyPlacementSuggestion}
+          />
           <View style={[row, { flexWrap: "wrap", gap: 7 }]}>
             {availableRooms.map((r) => (
               <Chip
@@ -939,6 +1312,7 @@ export function Editor({
                 onSelectZone={(zid) => {
                   const zone = matchedZones.find((z) => z.id === zid);
                   if (!zone) return;
+                  setPlacementFallbackRoom(undefined);
                   set((prev) =>
                     prev.zoneId === zid
                       ? { ...prev, zoneId: "", zoneName: "" }
@@ -953,9 +1327,10 @@ export function Editor({
                   </T>
                   <Btn
                     label="清除区域选择"
-                    onPress={() =>
-                      set((prev) => ({ ...prev, zoneId: "", zoneName: "" }))
-                    }
+                    onPress={() => {
+                      setPlacementFallbackRoom(undefined);
+                      set((prev) => ({ ...prev, zoneId: "", zoneName: "" }));
+                    }}
                   >
                     <T size={12} color={C.muted}>
                       清除
