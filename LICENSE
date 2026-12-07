@@ -1,0 +1,58 @@
+屋簿（WUBU）个人非商用自部署许可协议
+WUBU Personal Non-Commercial Self-Deployment License
+
+Copyright (c) 2026 zxxx98. All rights reserved.
+
+本许可协议适用于本仓库中的全部源代码、编译产物、文档、图标、原创矢量插画、界面设计及其他原创资源（统称“本软件”）。本软件所依赖的第三方开源组件仍各自受其原有开源协议约束。
+
+一、允许的使用
+在遵守本协议全部条款的前提下，版权人授予您一项非独占、不可转让、不可再许可的个人许可，允许您：
+1. 仅出于个人或家庭非商业目的，阅读、克隆、修改、自行编译本软件，并将其部署或安装到您个人或家庭的自有设备上使用；
+2. 在保留上述版权声明及本许可协议全文的前提下，保存个人使用的修改副本。
+
+二、禁止的行为
+未经版权人（zxxx98）事先书面许可，您不得从事以下任何行为：
+1. 商业使用：将本软件的全部或部分用于任何商业或盈利目的，包括但不限于销售、收费授权、通过广告/订阅/内购变现、提供付费代部署/代编译/咨询服务，或作为商业产品、商业服务及企业内部商用系统的一部分使用；
+2. 重新分发与二次打包：无论是否收费，以源代码或编译后的安装包/二进制文件（如 APK、IPA 等）形式，向公众或任何第三方重新分发、公开提供下载或传播本软件及其修改版、衍生作品（依据代码托管平台服务条款在平台内查看或 Fork 仓库本身除外，但此类行为不构成对外分发或代他人部署的授权）；
+3. 上架应用商店与对外托管服务：将本软件或其衍生作品打包、更名、换皮后提交至任何应用商店或分发平台（包括但不限于 Apple App Store、Google Play、国内各大应用市场、公开 TestFlight 链接及第三方下载站），或以 SaaS / 托管服务等形式向第三方提供使用；
+4. 名称、标识与美术素材：使用“屋簿”“WUBU”名称、应用图标或本仓库中的原创 SVG 插画等美术素材对外分发软件，或暗示与版权人存在关联、赞助或官方背书关系。
+
+三、商业授权
+如需商业使用、对外分发、定制/白标合作或任何超出本协议范围的授权，请通过官方仓库（https://github.com/zxxx98/hamster）联系版权人 zxxx98 另行获取书面商业授权。
+
+四、授权终止
+一旦您违反本协议的任何条款，本协议授予您的全部权利将自动立即终止；您须立即停止使用并销毁所有未经授权的副本及分发产物。版权人保留追究全部法律责任的权利。
+
+五、免责声明
+本软件按“现状”（AS IS）提供，不附带任何明示或默示的担保，包括但不限于适销性、特定用途适用性及不侵权的担保。在任何情况下，版权人均不对因使用或无法使用本软件而产生的任何直接、间接、附带或后果性损害承担责任。
+
+六、语言条款
+本协议以中文和英文书就，两者表达相同意图；如在解释上存在任何歧义，以中文文本为准。
+
+------------------------------------------------------------------------
+
+This License applies to all source code, compiled artifacts, documentation, icons, original SVG illustrations, UI designs, and other original assets in this repository (collectively, the "Software"). Third-party open-source dependencies remain governed by their respective licenses.
+
+1. Permitted Uses
+Subject to full compliance with this License, the copyright holder grants you a non-exclusive, non-transferable, non-sublicensable personal license to:
+(a) view, clone, modify, build, and deploy or install the Software strictly for your own personal or household non-commercial use (including compiling and installing the application on personal or household devices); and
+(b) retain personal modified copies, provided that the above copyright notice and this License text are preserved intact.
+
+2. Prohibited Uses
+Without the prior written permission of the copyright holder (zxxx98), you may NOT:
+(a) Commercial Use: Use the Software, in whole or in part, for any commercial or revenue-generating purpose, including selling, licensing, monetizing via advertisements, subscriptions, or in-app purchases, offering paid installation/deployment/consulting services, or incorporating it into a commercial product, service, or business operation;
+(b) Redistribution & Repackaging: Redistribute, publish, or share the Software or any modified or derivative version (in source code or compiled/binary form such as APK or IPA) to the public or any third party, whether for free or for a fee. Platform-native repository viewing and forking under the hosting platform's Terms of Service do not grant any right to redistribute binaries or deploy the Software for others;
+(c) App Store Submission & Hosted Services: Package, rebrand, or submit the Software or any derivative work to any app store or distribution channel (including but not limited to Apple App Store, Google Play, domestic Android app stores, public TestFlight links, or third-party download sites), or offer the Software to third parties as a hosted service or SaaS;
+(d) Names, Logos & Artwork: Use the names "屋簿" or "WUBU", the app icon, or the original SVG illustrations/artwork from this repository to distribute software or imply endorsement, sponsorship, or affiliation with the copyright holder.
+
+3. Commercial Licensing
+For commercial use, redistribution, white-labeling, or any rights not expressly granted herein, please contact zxxx98 via the official repository (https://github.com/zxxx98/hamster) to obtain separate prior written authorization.
+
+4. Termination
+Any breach of this License automatically and immediately terminates all rights granted to you hereunder. Upon termination, you must cease all use and destroy all unauthorized copies and distributions. The copyright holder reserves all legal rights and remedies.
+
+5. Disclaimer of Warranty and Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+6. Governing Language
+This License is provided in both Chinese and English with identical intent. In the event of any discrepancy in interpretation, the Chinese version shall prevail.

@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "屋簿",
+    "slug": "wubu",
+    "version": "1.9.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "app.wubu.home",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "app.wubu.home",
+      "backgroundColor": "#FAF9F4",
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": [
+        "android.permission.REQUEST_INSTALL_PACKAGES"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FAF9F4",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 80
+        }
+      ],
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "允许屋簿扫描物品条形码与二维码",
+          "enableCodeScanner": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "选择需要识别的物品照片",
+          "cameraPermission": "拍摄需要识别的物品"
+        }
+      ],
+      "expo-notifications",
+      "expo-secure-store",
+      "expo-sqlite"
+    ],
+    "icon": "./assets/icon.png"
+  }
+}
